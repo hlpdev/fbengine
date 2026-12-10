@@ -108,6 +108,12 @@ std::atomic<bool> looked_here = false;
 std::uint64_t last_look = 0;
 bool looked_yet = false;
 std::uint64_t interval = 2'000'000'000;
+/// How many times a look asks for the cache's data that grew past the room it was given.
+constexpr int most_cache_reads = 4;
+/// The bytes a look gives the cache's data past its size, and half as many again.
+constexpr std::size_t cache_room = std::size_t{ 256 } << 10U;
+/// set_pipeline_cache_between's.
+std::function<void()> between_size_and_data;
 /// The job looking at the cache's data, which a Flip leaves to a worker: a cache of tens of
 /// megabytes takes tens of milliseconds to take from the driver and hash. 0 is none.
 fbe::job_t looking = 0;
@@ -512,19 +518,39 @@ void start_pipeline_cache() {
     cached = made_count;
 }
 
+std::vector<std::byte> whole_cache_data(const cache_reader_t& read) {
+    for (int tries = 0; tries < most_cache_reads; ++tries) {
+        std::size_t size = 0;
+        if (read(&size, nullptr) != VK_SUCCESS) {
+            return {};
+        }
+        if (between_size_and_data) {
+            between_size_and_data();
+        }
+        // Room for what's made meanwhile, so it's seldom asked again: MoltenVK, whose cache keeps
+        // each pipeline's shaders, logs an error for each VK_INCOMPLETE.
+        std::vector<std::byte> data(size + (size / 2) + cache_room);
+        size = data.size();
+        const VkResult result = read(&size, data.data());
+        if (result == VK_SUCCESS) {
+            data.resize(size);
+            return data;
+        }
+        if (result != VK_INCOMPLETE) {
+            return {};
+        }
+    }
+    return {};
+}
+
 std::vector<std::byte> pipeline_cache_data() {
     const device_t* gpu = device();
     if (gpu == nullptr || cache == VK_NULL_HANDLE) {
         return {};
     }
-    std::size_t size = 0;
-    vkGetPipelineCacheData(gpu->device, cache, &size, nullptr);
-    std::vector<std::byte> data(size);
-    if (vkGetPipelineCacheData(gpu->device, cache, &size, data.data()) != VK_SUCCESS) {
-        return {};
-    }
-    data.resize(size);
-    return data;
+    return whole_cache_data([device = gpu->device, held = cache](std::size_t* size, void* data) {
+        return vkGetPipelineCacheData(device, held, size, data);
+    });
 }
 
 void save_pipeline_cache(bool now) {
@@ -555,13 +581,13 @@ void save_pipeline_cache(bool now) {
                  path = std::move(path), asker = std::this_thread::get_id()] {
         looked_here = std::this_thread::get_id() == asker;
         ++looks;
-        std::size_t size = 0;
-        vkGetPipelineCacheData(device, held, &size, nullptr);
-        std::vector<std::byte> data(size);
-        if (vkGetPipelineCacheData(device, held, &size, data.data()) != VK_SUCCESS) {
+        const std::vector<std::byte> data =
+            whole_cache_data([device, held](std::size_t* size, void* into) {
+                return vkGetPipelineCacheData(device, held, size, into);
+            });
+        if (data.empty()) {
             return;
         }
-        data.resize(size);
         const std::uint64_t sum = checksum(data);
         if (data.size() == saved_size && sum == saved_sum) {
             return;
@@ -605,6 +631,10 @@ std::int32_t pipeline_cache_looks() {
 
 bool pipeline_cache_looked_here() {
     return looked_here;
+}
+
+void set_pipeline_cache_between(std::function<void()> between) {
+    between_size_and_data = std::move(between);
 }
 
 void set_pipeline_cache_interval(double seconds) {
