@@ -120,8 +120,9 @@ FBE_API bool fbe_gpu_swapchain_vsync(void);
 FBE_API bool fbe_gpu_swapchain_headless(void);
 
 // Where the GPU keeps the pipelines it makes, so they're made faster the next time the program
-// runs: read as the GPU starts, if it's this GPU's and driver's, and written at the fbe_frame_flip
-// after new pipelines are made; "" keeps none. By default it's the user's cache folder's
+// runs: read as the GPU starts, if it's this GPU's and driver's, and written by a worker from the
+// fbe_frame_flip after new pipelines are made, if they changed it, at most every couple of
+// seconds, and as the GPU stops; "" keeps none. By default it's the user's cache folder's
 // fbengine/<program>/pipelines.bin (LOCALAPPDATA on Windows, ~/Library/Caches on macOS,
 // XDG_CACHE_HOME or ~/.cache elsewhere), or "" where they can't be found.
 FBE_API void fbe_gpu_set_pipeline_cache(const char* path);

@@ -106,9 +106,10 @@ constexpr std::string_view asks_nothing_names =
     "fbe_window_focused fbe_window_headless fbe_window_height fbe_window_is_open "
     "fbe_window_keep_open fbe_window_minimized fbe_window_minimum_height fbe_window_minimum_width "
     "fbe_window_mode fbe_window_pixel_height fbe_window_pixel_width fbe_window_place_shows "
-    "fbe_window_resizable fbe_window_scale fbe_window_set_headless fbe_window_set_minimum_size "
-    "fbe_window_set_mode fbe_window_set_position fbe_window_set_resizable fbe_window_set_title "
-    "fbe_window_simulate fbe_window_title fbe_window_width fbe_window_x fbe_window_y";
+    "fbe_window_resizable fbe_window_safe_area fbe_window_scale fbe_window_set_headless "
+    "fbe_window_set_minimum_size fbe_window_set_mode fbe_window_set_position "
+    "fbe_window_set_resizable fbe_window_set_title fbe_window_simulate fbe_window_title "
+    "fbe_window_width fbe_window_x fbe_window_y";
 
 /// The words of `listed`, one by one.
 std::set<std::string, std::less<>> words_of(std::string_view listed) {
@@ -655,7 +656,7 @@ TEST_CASE("a GPU lost for a test asks nothing of the driver, and each call refus
             CHECK(rowed.contains(name) != quiet.contains(name));
         }
     }
-    CHECK(exports == 174);
+    CHECK(exports == 175);
     CHECK(calls.size() == 52);
     CHECK(rowed.size() == 48);
     CHECK(rowed.size() + quiet.size() == exports);

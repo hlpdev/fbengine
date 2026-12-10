@@ -177,9 +177,9 @@ TEST_CASE("a pipeline cache's file unpacks only whole and on its own device and 
     CHECK(fbe::gpu::unpack_pipeline_cache(packed, other).empty());
 }
 
-// While the GPU runs, the cache is written at a Flip after pipelines are made, when the driver's
-// data for it changed, and not again within its interval; lavapipe keeps nothing, so its data
-// changes once, from none to its header.
+// While the GPU runs, the cache is written by a worker from a Flip after pipelines are made, when
+// the driver's data for it changed, and not again within its interval; lavapipe keeps nothing, so
+// its data changes once, from none to its header.
 TEST_CASE("the pipeline cache is written at the Flip after its data changes", "[gpu]") {
     const std::filesystem::path path = scratch("written/pipelines.bin");
     start(path.string());
@@ -193,6 +193,7 @@ TEST_CASE("the pipeline cache is written at the Flip after its data changes", "[
             VK_NULL_HANDLE);
     CHECK(!std::filesystem::exists(path));
     fbe_frame_flip(false);
+    fbe::gpu::wait_for_pipeline_cache();
     REQUIRE(std::filesystem::exists(path));
     CHECK(fbe::gpu::pipeline_cache_writes() == writes + 1);
     const VkPhysicalDeviceProperties& properties = fbe::gpu::device()->properties;
@@ -200,6 +201,7 @@ TEST_CASE("the pipeline cache is written at the Flip after its data changes", "[
           fbe::gpu::pipeline_cache_data());
     // A Flip with nothing new writes nothing.
     fbe_frame_flip(false);
+    fbe::gpu::wait_for_pipeline_cache();
     CHECK(fbe::gpu::pipeline_cache_writes() == writes + 1);
     // Another pipeline writes it again only if the driver's data changed.
     const std::vector<std::byte> before = fbe::gpu::pipeline_cache_data();
@@ -208,6 +210,7 @@ TEST_CASE("the pipeline cache is written at the Flip after its data changes", "[
                                  .blend = fbe::gpu::blend_t::ADD }) != VK_NULL_HANDLE);
     const bool changed = fbe::gpu::pipeline_cache_data() != before;
     fbe_frame_flip(false);
+    fbe::gpu::wait_for_pipeline_cache();
     CHECK(fbe::gpu::pipeline_cache_writes() == writes + (changed ? 2 : 1));
     CHECK(fbe::gpu::unpack_pipeline_cache(read_file(path), properties) ==
           fbe::gpu::pipeline_cache_data());
@@ -236,6 +239,59 @@ TEST_CASE("the pipeline cache isn't written again within its interval", "[gpu]")
     fbe::gpu::set_pipeline_cache_interval(2.0);
     fbe::tests::stop_gpu();
     CHECK(fbe::gpu::unpack_pipeline_cache(read_file(path), properties) == data);
+}
+
+// Taking a cache of tens of megabytes from the driver and hashing it takes tens of milliseconds, so
+// a Flip leaves it to a worker, and a Flip while it runs leaves it be; stopping looks itself.
+TEST_CASE("a Flip leaves the pipeline cache's look to a worker", "[gpu]") {
+    const std::filesystem::path path = scratch("worker/pipelines.bin");
+    start(path.string());
+    fbe::gpu::set_pipeline_cache_interval(0.0);
+    const std::int32_t looks = fbe::gpu::pipeline_cache_looks();
+    REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle, .color = rgba }) !=
+            VK_NULL_HANDLE);
+    fbe_frame_flip(false);
+    fbe::gpu::wait_for_pipeline_cache();
+    CHECK(fbe::gpu::pipeline_cache_looks() == looks + 1);
+    CHECK(!fbe::gpu::pipeline_cache_looked_here());
+    CHECK(std::filesystem::exists(path));
+    REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle,
+                                 .color = rgba,
+                                 .blend = fbe::gpu::blend_t::ADD }) != VK_NULL_HANDLE);
+    fbe::gpu::set_pipeline_cache_interval(2.0);
+    fbe::tests::stop_gpu();
+    CHECK(fbe::gpu::pipeline_cache_looks() == looks + 2);
+    CHECK(fbe::gpu::pipeline_cache_looked_here());
+}
+
+// A cache that already had what's made isn't written, and its look waits out the interval as a
+// write's does, so a game whose every new pipeline is in the cache doesn't look at each.
+TEST_CASE("a look at the pipeline cache that writes nothing waits out its interval too", "[gpu]") {
+    const std::filesystem::path path = scratch("unwritten/pipelines.bin");
+    start(path.string());
+    REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle, .color = rgba }) !=
+            VK_NULL_HANDLE);
+    fbe::tests::stop_gpu();
+    REQUIRE(std::filesystem::exists(path));
+    start(path.string());
+    fbe::gpu::set_pipeline_cache_interval(3600.0);
+    const std::int32_t looks = fbe::gpu::pipeline_cache_looks();
+    const std::int32_t writes = fbe::gpu::pipeline_cache_writes();
+    REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle, .color = rgba }) !=
+            VK_NULL_HANDLE);
+    fbe_frame_flip(false);
+    fbe::gpu::wait_for_pipeline_cache();
+    CHECK(fbe::gpu::pipeline_cache_looks() == looks + 1);
+    CHECK(fbe::gpu::pipeline_cache_writes() == writes);
+    REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle,
+                                 .color = rgba,
+                                 .blend = fbe::gpu::blend_t::ALPHA }) != VK_NULL_HANDLE);
+    fbe_frame_flip(false);
+    fbe::gpu::wait_for_pipeline_cache();
+    CHECK(fbe::gpu::pipeline_cache_looks() == looks + 1);
+    CHECK(fbe::gpu::pipeline_cache_pending());
+    fbe::gpu::set_pipeline_cache_interval(2.0);
+    fbe::tests::stop_gpu();
 }
 
 // Stopping writes what's new first, so a program that stops its GPU keeps what it made, and the
@@ -299,6 +355,7 @@ TEST_CASE("a pipeline cache file that isn't whole is left, and pipelines are sti
     CHECK(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle, .color = rgba }) !=
           VK_NULL_HANDLE);
     fbe_frame_flip(false);
+    fbe::gpu::wait_for_pipeline_cache();
     CHECK(
         !fbe::gpu::unpack_pipeline_cache(read_file(path), fbe::gpu::device()->properties).empty());
     fbe::tests::stop_gpu();

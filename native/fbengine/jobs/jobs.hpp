@@ -30,7 +30,7 @@ public:
     template <typename Work>
         requires(!std::same_as<std::remove_cvref_t<Work>, work_t> &&
                  std::invocable<std::decay_t<Work>&>)
-    // A lambda is work, as it is a std::function's.
+    // A lambda is work, as it is a std::function's. NOLINTNEXTLINE(misc-explicit-constructor)
     work_t(Work&& work)
         : m_held(std::make_unique<held_t<std::decay_t<Work>>>(std::forward<Work>(work))) {}
 

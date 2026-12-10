@@ -112,7 +112,8 @@ job_t jobs_t::run_for(std::size_t count, std::size_t grain,
         count == 0 ? 0
                    : std::max<std::size_t>(1, std::min(ranges_a_thread * (m_threads.size() + 1),
                                                        count / std::max<std::size_t>(grain, 1)));
-    auto shared = std::make_shared<std::function<void(std::size_t, std::size_t)>>(std::move(work));
+    const auto shared =
+        std::make_shared<std::function<void(std::size_t, std::size_t)>>(std::move(work));
 
     std::unique_lock lock(m_mutex);
     std::vector<job_t> parts;

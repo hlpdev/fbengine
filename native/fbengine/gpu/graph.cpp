@@ -202,7 +202,7 @@ std::span<const access_t> uses_of(const added_t& pass) {
 }
 
 std::uint32_t key_of(resource_t resource, part_t part) {
-    return (resource * parts) + static_cast<std::uint32_t>(part);
+    return (resource * parts) + static_cast<std::uint32_t>(std::to_underlying(part));
 }
 
 /// The images a texture's parts start the recording as: its own at rest, a multisampled one's
@@ -687,8 +687,9 @@ void record_levels(std::int32_t levels) {
                 }
                 const bool discard = !begun[key] && resource.kind != kind_t::TEXTURE;
                 begun[key] = true;
-                transition(images[resource.images[static_cast<std::size_t>(use.part)]], use.state,
-                           discard, barriers);
+                transition(
+                    images[resource.images[static_cast<std::size_t>(std::to_underlying(use.part))]],
+                    use.state, discard, barriers);
             }
         }
         place(commands, barriers);

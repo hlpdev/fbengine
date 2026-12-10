@@ -202,7 +202,8 @@ Public Class Gpu
 
     /// Keeps the pipelines the GPU makes in the file at `path`, so they're made faster the next time
     /// the program runs: it's read as the GPU starts, if this GPU and driver wrote it, and written
-    /// at the Flip after new pipelines are made. "" keeps none. By default it's the user's cache
+    /// by a worker from the Flip after new pipelines are made, if they changed it, at most every
+    /// couple of seconds, and as the GPU stops. "" keeps none. By default it's the user's cache
     /// folder's fbengine/<program>/pipelines.bin: LOCALAPPDATA on Windows, ~/Library/Caches on
     /// macOS, and XDG_CACHE_HOME or ~/.cache elsewhere.
     @MainThread Public Static Method SetPipelineCache(path: String)

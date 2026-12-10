@@ -5,9 +5,11 @@
 
 #include "core/engine.hpp"
 #include "fbengine.h"
+#include "jobs/jobs.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -18,7 +20,9 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -57,7 +61,7 @@ struct hash_t {
         mix(static_cast<std::size_t>(desc.polygon));
         mix(static_cast<std::size_t>(desc.cull));
         mix(static_cast<std::size_t>(desc.front));
-        mix(static_cast<std::size_t>(desc.blend));
+        mix(static_cast<std::size_t>(std::to_underlying(desc.blend)));
         mix(static_cast<std::size_t>(desc.depth_test) | (std::size_t{ desc.depth_write } << 1U));
         mix(static_cast<std::size_t>(desc.depth_compare));
         mix(static_cast<std::size_t>(desc.depth_clamp));
@@ -90,16 +94,23 @@ bool cache_path_set = false;
 std::size_t made_count = 0;
 std::size_t cached = 0;
 /// The size and checksum of the cache's data as it was read or last written, which it's written
-/// again only once it differs from; and how many bytes were read, and writes made.
+/// again only once it differs from; and how many bytes were read, and looks and writes made.
+/// Only a look touches the size and checksum, and looks are one at a time.
 std::size_t saved_size = 0;
 std::uint64_t saved_sum = 0;
 std::size_t loaded = 0;
-std::int32_t writes = 0;
-/// When the cache was last written, and how long it waits to be written again while the GPU
-/// runs, so a game making pipelines as it loads writes once, not at every Flip.
-std::uint64_t last_write = 0;
-bool written_yet = false;
+std::atomic<std::int32_t> looks = 0;
+std::atomic<std::int32_t> writes = 0;
+/// Whether the last look was on the thread that asked for it, as only stopping's is.
+std::atomic<bool> looked_here = false;
+/// When the cache was last looked at, and how long it waits to be looked at again while the GPU
+/// runs, written or not, so a game making pipelines as it loads looks once, not at every Flip.
+std::uint64_t last_look = 0;
+bool looked_yet = false;
 std::uint64_t interval = 2'000'000'000;
+/// The job looking at the cache's data, which a Flip leaves to a worker: a cache of tens of
+/// megabytes takes tens of milliseconds to take from the driver and hash. 0 is none.
+fbe::job_t looking = 0;
 
 /// The first bytes of fbengine's pipeline cache files, and the version of what follows.
 constexpr std::array<char, 8> magic{ 'F', 'B', 'E', 'P', 'I', 'P', 'E', '\0' };
@@ -112,7 +123,7 @@ constexpr std::size_t header_size =
 std::uint64_t checksum(std::span<const std::byte> data) {
     std::uint64_t hash = 0xcbf29ce484222325ULL;
     for (const std::byte byte : data) {
-        hash = (hash ^ static_cast<std::uint64_t>(byte)) * 0x100000001b3ULL;
+        hash = (hash ^ std::to_integer<std::uint64_t>(byte)) * 0x100000001b3ULL;
     }
     return hash;
 }
@@ -488,7 +499,7 @@ void start_pipeline_cache() {
     loaded = data.size();
     saved_size = data.size();
     saved_sum = checksum(data);
-    written_yet = false;
+    looked_yet = false;
     const VkPipelineCacheCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
         .initialDataSize = data.size(),
@@ -517,32 +528,63 @@ std::vector<std::byte> pipeline_cache_data() {
 }
 
 void save_pipeline_cache(bool now) {
+    // One look at a time: a Flip leaves one still running be, and stopping waits for it.
+    if (looking != 0) {
+        if (!now && !jobs().finished(looking)) {
+            return;
+        }
+        wait_for_pipeline_cache();
+    }
     const device_t* gpu = device();
     if (gpu == nullptr || cache == VK_NULL_HANDLE || made_count == cached) {
         return;
     }
     const std::uint64_t time = SDL_GetTicksNS();
-    if (!now && written_yet && time - last_write < interval) {
+    if (!now && looked_yet && time - last_look < interval) {
         return;
     }
     cached = made_count;
-    const std::string& path = the_cache_path();
+    last_look = time;
+    looked_yet = true;
+    std::string path = the_cache_path();
     if (path.empty()) {
         return;
     }
-    const std::vector<std::byte> data = pipeline_cache_data();
-    const std::uint64_t sum = checksum(data);
-    if (data.size() == saved_size && sum == saved_sum) {
-        return;
+    // The device and cache last until stopping, which waits for the look first.
+    auto look = [device = gpu->device, held = cache, properties = gpu->properties,
+                 path = std::move(path), asker = std::this_thread::get_id()] {
+        looked_here = std::this_thread::get_id() == asker;
+        ++looks;
+        std::size_t size = 0;
+        vkGetPipelineCacheData(device, held, &size, nullptr);
+        std::vector<std::byte> data(size);
+        if (vkGetPipelineCacheData(device, held, &size, data.data()) != VK_SUCCESS) {
+            return;
+        }
+        data.resize(size);
+        const std::uint64_t sum = checksum(data);
+        if (data.size() == saved_size && sum == saved_sum) {
+            return;
+        }
+        // A cache that can't be written is only slower next time.
+        if (write_file(path, pack_pipeline_cache(data, properties))) {
+            saved_size = data.size();
+            saved_sum = sum;
+            ++writes;
+        }
+    };
+    if (now) {
+        look();
+    } else {
+        looking = jobs().run(std::move(look));
     }
-    // A cache that can't be written is only slower next time.
-    if (write_file(path, pack_pipeline_cache(data, gpu->properties))) {
-        saved_size = data.size();
-        saved_sum = sum;
-        ++writes;
+}
+
+void wait_for_pipeline_cache() {
+    if (looking != 0) {
+        jobs().wait(looking);
+        looking = 0;
     }
-    last_write = time;
-    written_yet = true;
 }
 
 bool pipeline_cache_pending() {
@@ -555,6 +597,14 @@ std::size_t pipeline_cache_loaded() {
 
 std::int32_t pipeline_cache_writes() {
     return writes;
+}
+
+std::int32_t pipeline_cache_looks() {
+    return looks;
+}
+
+bool pipeline_cache_looked_here() {
+    return looked_here;
 }
 
 void set_pipeline_cache_interval(double seconds) {

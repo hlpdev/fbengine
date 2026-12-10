@@ -86,10 +86,15 @@ std::uint32_t pipelines_refused();
 /// it's this device's and whole, or an empty cache.
 void start_pipeline_cache();
 
-/// Writes the pipeline cache to its file if pipelines were made since it was last looked at and
-/// its data differs from what was read or last written; while the GPU runs, not within a couple of
-/// seconds of the last write, unless `now`, as stopping writes it.
+/// Looks at the pipeline cache if pipelines were made since it was last looked at, and writes it to
+/// its file if its data differs from what was read or last written. While the GPU runs, not within
+/// a couple of seconds of the last look, written or not, and on a worker, as a job, which the next
+/// call leaves be until it's finished; `now`, as stopping, waits for that job and looks on this
+/// thread.
 void save_pipeline_cache(bool now = false);
+
+/// Waits for the look save_pipeline_cache left to a worker, if one is running.
+void wait_for_pipeline_cache();
 
 /// The data in the pipeline cache file at `path`, if it's whole and `properties`' device and
 /// driver wrote it, which the cache starts with; empty if not, or if `path` is "".
@@ -105,6 +110,10 @@ std::vector<std::byte> pipeline_cache_data();
 bool pipeline_cache_pending();
 std::size_t pipeline_cache_loaded();
 std::int32_t pipeline_cache_writes();
+/// How many times the cache's data has been looked at, and whether the last look was on the thread
+/// that asked for it.
+std::int32_t pipeline_cache_looks();
+bool pipeline_cache_looked_here();
 
 /// How long the cache waits after a write before it's written again while the GPU runs, 2
 /// seconds unless a test says.
