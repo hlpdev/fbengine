@@ -17,6 +17,7 @@
 #include <iterator>
 #include <string>
 #include <test_shaders.hpp>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -251,6 +252,11 @@ TEST_CASE("a Flip leaves the pipeline cache's look to a worker", "[gpu]") {
     REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle, .color = rgba }) !=
             VK_NULL_HANDLE);
     fbe_frame_flip(false);
+    // Not waited for, as a wait runs a job a worker hasn't taken yet on its own thread: a worker
+    // looks, however long it takes to.
+    while (fbe::gpu::pipeline_cache_looks() == looks) {
+        std::this_thread::yield();
+    }
     fbe::gpu::wait_for_pipeline_cache();
     CHECK(fbe::gpu::pipeline_cache_looks() == looks + 1);
     CHECK(!fbe::gpu::pipeline_cache_looked_here());
