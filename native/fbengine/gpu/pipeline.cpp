@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <mutex>
 #include <SDL3/SDL.h>
 #include <string>
 #include <string_view>
@@ -87,6 +88,13 @@ std::unordered_map<fbe::gpu::pipeline_desc_t, VkPipeline, hash_t>& pipelines() {
 }
 
 VkPipelineCache cache = VK_NULL_HANDLE;
+/// Held by a look from asking the cache's data's size to taking it, and by a pipeline made into the
+/// cache: one made between makes the size wrong, and MoltenVK then writes none, and says so.
+std::mutex cache_lock;
+/// The cache a pipeline is made into while a look holds the cache, so it never waits for one, which
+/// the next save merges into the cache; VK_NULL_HANDLE for none. And how many were made into it.
+VkPipelineCache beside = VK_NULL_HANDLE;
+std::atomic<std::int32_t> made_beside = 0;
 std::string cache_path;
 bool cache_path_set = false;
 /// How many pipelines have been made since the GPU started, which forgetting a shader's doesn't
@@ -108,10 +116,6 @@ std::atomic<bool> looked_here = false;
 std::uint64_t last_look = 0;
 bool looked_yet = false;
 std::uint64_t interval = 2'000'000'000;
-/// How many times a look asks for the cache's data that grew past the room it was given.
-constexpr int most_cache_reads = 4;
-/// The bytes a look gives the cache's data past its size, and half as many again.
-constexpr std::size_t cache_room = std::size_t{ 256 } << 10U;
 /// set_pipeline_cache_between's.
 std::function<void()> between_size_and_data;
 /// The job looking at the cache's data, which a Flip leaves to a worker: a cache of tens of
@@ -408,7 +412,21 @@ VkPipeline make_pipeline(const fbe::gpu::device_t& gpu, const fbe::gpu::pipeline
     };
     VkPipeline made = VK_NULL_HANDLE;
     ++fbe::gpu::reached().pipelines;
-    const VkResult result = vkCreateGraphicsPipelines(gpu.device, cache, 1, &info, nullptr, &made);
+    const std::unique_lock held(cache_lock, std::try_to_lock);
+    VkPipelineCache into = cache;
+    if (!held.owns_lock() && cache != VK_NULL_HANDLE) {
+        const VkPipelineCacheCreateInfo empty{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        };
+        // One the driver won't make is none: the pipeline is made without a cache.
+        if (beside == VK_NULL_HANDLE &&
+            vkCreatePipelineCache(gpu.device, &empty, nullptr, &beside) != VK_SUCCESS) {
+            beside = VK_NULL_HANDLE;
+        }
+        into = beside;
+        ++made_beside;
+    }
+    const VkResult result = vkCreateGraphicsPipelines(gpu.device, into, 1, &info, nullptr, &made);
     if (result != VK_SUCCESS) {
         fbe::gpu::fail_vulkan(std::format("couldn't make a pipeline of {}", desc.shader->name),
                               result);
@@ -518,39 +536,46 @@ void start_pipeline_cache() {
     cached = made_count;
 }
 
-std::vector<std::byte> whole_cache_data(const cache_reader_t& read) {
-    for (int tries = 0; tries < most_cache_reads; ++tries) {
-        std::size_t size = 0;
-        if (read(&size, nullptr) != VK_SUCCESS) {
-            return {};
-        }
-        if (between_size_and_data) {
-            between_size_and_data();
-        }
-        // Room for what's made meanwhile, so it's seldom asked again: MoltenVK, whose cache keeps
-        // each pipeline's shaders, logs an error for each VK_INCOMPLETE.
-        std::vector<std::byte> data(size + (size / 2) + cache_room);
-        size = data.size();
-        const VkResult result = read(&size, data.data());
-        if (result == VK_SUCCESS) {
-            data.resize(size);
-            return data;
-        }
-        if (result != VK_INCOMPLETE) {
-            return {};
-        }
+namespace {
+
+/// The cache's data, taken as no pipeline's made into it; empty if the driver won't give it. Any
+/// thread's.
+std::vector<std::byte> cache_data(VkDevice device, VkPipelineCache from) {
+    const std::scoped_lock held(cache_lock);
+    std::size_t size = 0;
+    if (vkGetPipelineCacheData(device, from, &size, nullptr) != VK_SUCCESS) {
+        return {};
     }
-    return {};
+    if (between_size_and_data) {
+        between_size_and_data();
+    }
+    std::vector<std::byte> data(size);
+    if (vkGetPipelineCacheData(device, from, &size, data.data()) != VK_SUCCESS) {
+        return {};
+    }
+    data.resize(size);
+    return data;
 }
+
+/// Merges the pipelines made beside the cache into it, as no look runs.
+void merge_beside(VkDevice device) {
+    if (beside == VK_NULL_HANDLE) {
+        return;
+    }
+    // Merged or not, they were made; a cache that won't take them is only slower next time.
+    static_cast<void>(vkMergePipelineCaches(device, cache, 1, &beside));
+    vkDestroyPipelineCache(device, beside, nullptr);
+    beside = VK_NULL_HANDLE;
+}
+
+} // namespace
 
 std::vector<std::byte> pipeline_cache_data() {
     const device_t* gpu = device();
     if (gpu == nullptr || cache == VK_NULL_HANDLE) {
         return {};
     }
-    return whole_cache_data([device = gpu->device, held = cache](std::size_t* size, void* data) {
-        return vkGetPipelineCacheData(device, held, size, data);
-    });
+    return cache_data(gpu->device, cache);
 }
 
 void save_pipeline_cache(bool now) {
@@ -562,7 +587,11 @@ void save_pipeline_cache(bool now) {
         wait_for_pipeline_cache();
     }
     const device_t* gpu = device();
-    if (gpu == nullptr || cache == VK_NULL_HANDLE || made_count == cached) {
+    if (gpu == nullptr || cache == VK_NULL_HANDLE) {
+        return;
+    }
+    merge_beside(gpu->device);
+    if (made_count == cached) {
         return;
     }
     const std::uint64_t time = SDL_GetTicksNS();
@@ -581,10 +610,7 @@ void save_pipeline_cache(bool now) {
                  path = std::move(path), asker = std::this_thread::get_id()] {
         looked_here = std::this_thread::get_id() == asker;
         ++looks;
-        const std::vector<std::byte> data =
-            whole_cache_data([device, held](std::size_t* size, void* into) {
-                return vkGetPipelineCacheData(device, held, size, into);
-            });
+        const std::vector<std::byte> data = cache_data(device, held);
         if (data.empty()) {
             return;
         }
@@ -635,6 +661,10 @@ bool pipeline_cache_looked_here() {
 
 void set_pipeline_cache_between(std::function<void()> between) {
     between_size_and_data = std::move(between);
+}
+
+std::int32_t pipelines_made_beside() {
+    return made_beside;
 }
 
 void set_pipeline_cache_interval(double seconds) {

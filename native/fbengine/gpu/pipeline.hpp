@@ -102,14 +102,6 @@ void wait_for_pipeline_cache();
 std::vector<std::byte> pipeline_cache_from(const std::string& path,
                                            const VkPhysicalDeviceProperties& properties);
 
-/// What vkGetPipelineCacheData does for a cache: its data's size into `size`, for a null `data`,
-/// or its data into the `size` bytes at `data`.
-using cache_reader_t = std::function<VkResult(std::size_t* size, void* data)>;
-
-/// A pipeline cache's data, as `read` gives it, whole though it grows between asking its size and
-/// taking it, as a pipeline made on another thread meanwhile grows it; empty if it can't be had.
-std::vector<std::byte> whole_cache_data(const cache_reader_t& read);
-
 /// The pipeline cache's data now, as the driver gives it.
 std::vector<std::byte> pipeline_cache_data();
 
@@ -124,9 +116,11 @@ std::int32_t pipeline_cache_writes();
 std::int32_t pipeline_cache_looks();
 bool pipeline_cache_looked_here();
 
-/// For tests: what runs between asking the driver how big the cache's data is and taking it, as
-/// another thread making a pipeline can, or nothing.
+/// For tests: what runs on a look's thread between asking the driver how big the cache's data is
+/// and taking it, or nothing; and how many pipelines were made into the cache beside it, as a look
+/// held it, since the GPU started.
 void set_pipeline_cache_between(std::function<void()> between);
+std::int32_t pipelines_made_beside();
 
 /// How long the cache waits after a write before it's written again while the GPU runs, 2
 /// seconds unless a test says.

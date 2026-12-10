@@ -12,7 +12,6 @@
 #include <fbengine.h>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <gpu/image.hpp>
 #include <gpu/pipeline.hpp>
 #include <gpu/vulkan.hpp>
@@ -272,98 +271,43 @@ TEST_CASE("a Flip leaves the pipeline cache's look to a worker", "[gpu]") {
     CHECK(fbe::gpu::pipeline_cache_looked_here());
 }
 
-namespace {
-
-/// A driver's cache, `size` bytes, each its index, that grows by `grows` bytes, and to `times_as`
-/// times as big, as many times as it's told, each time it's asked its size: as a pipeline another
-/// thread makes meanwhile grows it.
-struct growing_cache_t {
-    std::size_t size;
-    std::size_t grows;
-    int times;
-    std::size_t times_as = 1;
-    int asked = 0;
-
-    VkResult operator()(std::size_t* into_size, void* data) {
-        if (data == nullptr) {
-            *into_size = size;
-            ++asked;
-            if (times-- > 0) {
-                size = (size * times_as) + grows;
-            }
-            return VK_SUCCESS;
-        }
-        const std::size_t written = std::min(*into_size, size);
-        for (std::size_t i = 0; i < written; ++i) {
-            static_cast<std::byte*>(data)[i] = static_cast<std::byte>(i);
-        }
-        *into_size = written;
-        return written < size ? VK_INCOMPLETE : VK_SUCCESS;
-    }
-};
-
-bool whole(const std::vector<std::byte>& data, std::size_t size) {
-    if (data.size() != size) {
-        return false;
-    }
-    for (std::size_t i = 0; i < size; ++i) {
-        if (data[i] != static_cast<std::byte>(i)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-} // namespace
-
-TEST_CASE("a pipeline cache's data that grows as it's taken is taken whole", "[gpu]") {
-    // A pipeline's worth, as MoltenVK's grows, is taken at the first ask.
-    growing_cache_t pipeline{ .size = 100'000, .grows = 4'000, .times = 1 };
-    CHECK(whole(fbe::gpu::whole_cache_data(std::ref(pipeline)), 104'000));
-    CHECK(pipeline.asked == 1);
-    // Past the room it was given, it's asked again.
-    growing_cache_t lots{ .size = 1'000, .grows = 10'000'000, .times = 1 };
-    CHECK(whole(fbe::gpu::whole_cache_data(std::ref(lots)), 10'001'000));
-    CHECK(lots.asked == 2);
-    // One that never stops growing is given up on, not asked forever.
-    growing_cache_t forever{ .size = 600'000, .grows = 0, .times = 1'000, .times_as = 3 };
-    CHECK(fbe::gpu::whole_cache_data(std::ref(forever)).empty());
-    CHECK(forever.asked < 10);
-    // One that doesn't grow is as it is.
-    growing_cache_t still{ .size = 20, .grows = 0, .times = 0 };
-    CHECK(whole(fbe::gpu::whole_cache_data(std::ref(still)), 20));
-    // A driver that fails gives nothing.
-    CHECK(fbe::gpu::whole_cache_data([](std::size_t*, void*) {
-              return VK_ERROR_OUT_OF_HOST_MEMORY;
-          }).empty());
-}
-
-// A worker's look at the cache asks the driver how big its data is, then takes it: a pipeline made
-// between, as the main thread can, grows it, and a look that took only as much as it was got
-// VK_INCOMPLETE, wrote nothing, and on MoltenVK logged an error.
-TEST_CASE("a pipeline made while the pipeline cache is looked at doesn't spoil the look", "[gpu]") {
+// A worker's look at the cache asks the driver how big its data is, then takes it. A pipeline the
+// main thread made between, into the cache, made the size wrong: MoltenVK, whose cache keeps each
+// pipeline's shaders, then wrote none and said so. One made as a look holds the cache is made
+// beside it, without waiting, and the next save merges it in.
+TEST_CASE("a pipeline made while the pipeline cache is looked at is kept beside it", "[gpu]") {
     const std::filesystem::path path = scratch("between/pipelines.bin");
     start(path.string());
     REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::triangle, .color = rgba }) !=
             VK_NULL_HANDLE);
-    const std::size_t before = fbe::gpu::pipeline_cache_data().size();
     const std::int32_t writes = fbe::gpu::pipeline_cache_writes();
-    fbe::gpu::set_pipeline_cache_between([] {
-        fbe::gpu::set_pipeline_cache_between(nullptr);
-        // Another shader, which a driver that caches shaders keeps too.
-        REQUIRE(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::shape, .color = rgba }) !=
-                VK_NULL_HANDLE);
+    const std::int32_t beside = fbe::gpu::pipelines_made_beside();
+    VkPipeline made = VK_NULL_HANDLE;
+    fbe::gpu::set_pipeline_cache_between([&made] {
+        // As the main thread does while a worker looks; another shader, which a driver that keeps
+        // shaders keeps too.
+        std::thread([&made] {
+            made = fbe::gpu::pipeline({ .shader = &fbe::test_shaders::shape, .color = rgba });
+        }).join();
     });
     fbe::gpu::save_pipeline_cache(true);
     fbe::gpu::set_pipeline_cache_between(nullptr);
-    const std::vector<std::byte> data = fbe::gpu::pipeline_cache_data();
-    if (data.size() == before) {
-        fbe::tests::stop_gpu();
-        SKIP("this driver's cache didn't grow with a pipeline: " << before << " bytes");
-    }
+    REQUIRE(made != VK_NULL_HANDLE);
+    CHECK(fbe::gpu::pipelines_made_beside() == beside + 1);
     CHECK(fbe::gpu::pipeline_cache_writes() == writes + 1);
     const VkPhysicalDeviceProperties properties = fbe::gpu::device()->properties;
-    CHECK(fbe::gpu::unpack_pipeline_cache(read_file(path), properties) == data);
+    CHECK(fbe::gpu::unpack_pipeline_cache(read_file(path), properties) ==
+          fbe::gpu::pipeline_cache_data());
+    // The next save has it in the cache.
+    CHECK(fbe::gpu::pipeline_cache_pending());
+    const std::size_t before = fbe::gpu::pipeline_cache_data().size();
+    fbe::gpu::save_pipeline_cache(true);
+    CHECK(!fbe::gpu::pipeline_cache_pending());
+    CHECK(fbe::gpu::pipeline_cache_data().size() >= before);
+    CHECK(fbe::gpu::unpack_pipeline_cache(read_file(path), properties) ==
+          fbe::gpu::pipeline_cache_data());
+    // Made again, it's the one made beside.
+    CHECK(fbe::gpu::pipeline({ .shader = &fbe::test_shaders::shape, .color = rgba }) == made);
     fbe::tests::stop_gpu();
 }
 
