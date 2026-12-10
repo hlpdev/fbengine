@@ -6,6 +6,7 @@
 // layout is the same, and fbengine_audio takes it then.
 
 #include <cstdint>
+#include <utility>
 
 namespace fbe::audio {
 
@@ -24,7 +25,7 @@ enum class kind_t : std::uint8_t {
 constexpr std::uint32_t most_generation = (1U << 24U) - 1U;
 
 constexpr std::uint64_t make_handle(kind_t kind, std::uint32_t generation, std::uint32_t slot) {
-    return (static_cast<std::uint64_t>(kind) << 56U) |
+    return (static_cast<std::uint64_t>(std::to_underlying(kind)) << 56U) |
            (static_cast<std::uint64_t>(generation & most_generation) << 32U) | slot;
 }
 

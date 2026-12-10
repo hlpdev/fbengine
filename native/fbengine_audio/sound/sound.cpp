@@ -1,7 +1,9 @@
 // Sounds: fbe_sound_load decodes a whole sound with miniaudio's decoders, into 32-bit floats at
 // its own rate and channels, which the channels playing it resample to the mix's; fbe_sound_stream
 // keeps its file, which each channel playing it decodes as it plays; fbe_sound_open_feed makes a
-// ring buffer, which the game fills and its one channel plays from.
+// ring buffer, which the game fills and its one channel plays from. A streamed sound keeps the
+// decoders its channels are done with, so a play opens none. fbe_sound_begin_decode and its
+// fellows decode on any thread, as a worker can, for the main thread to take.
 
 #include "sound/sound.hpp"
 
@@ -12,11 +14,15 @@
 #include "fbengine_audio.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <new>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -37,6 +43,12 @@ constexpr ma_uint64 first_room = ma_uint64{ 1 } << 20U;
 constexpr ma_uint64 most_frames_a_byte = 4096;
 /// The most seconds a fed sound holds unplayed.
 constexpr std::int64_t most_fed_seconds = 60;
+/// The most decoders a streamed sound keeps that no channel reads from: as many as play it at
+/// once, as a game's sounds seldom are more.
+constexpr std::size_t most_spares = 4;
+
+/// How many decoders of streamed sounds have been opened, on any thread.
+std::atomic<std::int64_t> opened = 0;
 
 /// What a sound handle holds: its share of the sound.
 struct sound_t {
@@ -89,8 +101,8 @@ bool open(decoder_t& decoder, const std::uint8_t* data, std::int64_t size) {
 std::unique_ptr<fbe::audio::sound_data_t> describe(ma_decoder& decoder) {
     auto data = std::make_unique<fbe::audio::sound_data_t>();
     ma_format format = ma_format_unknown;
-    const ma_result result = ma_decoder_get_data_format(&decoder, &format, &data->channels,
-                                                        &data->sample_rate, nullptr, 0);
+    const ma_result result = ma_decoder_get_data_format(
+        &decoder, &format, &data->channels, &data->sample_rate, data->map.data(), data->map.size());
     if (result != MA_SUCCESS) {
         fbe::audio::fail_ma("couldn't read the sound", result);
         return nullptr;
@@ -170,6 +182,91 @@ ma_uint64 count_frames(ma_decoder& decoder, std::uint32_t channels, std::int64_t
     return frames;
 }
 
+/// A decoder opened over a streamed sound's file, or null, with fbe_audio_error's message.
+std::unique_ptr<fbe::audio::stream_decoder_t> open_stream(const std::vector<std::uint8_t>& file) {
+    auto made = std::make_unique<fbe::audio::stream_decoder_t>();
+    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    const ma_result result =
+        ma_decoder_init_memory(file.data(), file.size(), &config, &made->decoder);
+    if (result != MA_SUCCESS) {
+        fbe::audio::fail_ma("couldn't play the sound", result);
+        return nullptr;
+    }
+    made->open = true;
+    opened.fetch_add(1, std::memory_order_relaxed);
+    return made;
+}
+
+/// The sound of the `size` bytes at `data`: decoded whole, or, `streamed`, a copy of them kept
+/// with a decoder open over it, its first channel's; or null, with fbe_audio_error's message.
+/// Any thread's.
+std::unique_ptr<fbe::audio::sound_data_t> made_sound(const std::uint8_t* data, std::int64_t size,
+                                                     bool streamed) {
+    if (!streamed) {
+        decoder_t decoder;
+        if (!open(decoder, data, size)) {
+            return nullptr;
+        }
+        return decode(decoder.decoder);
+    }
+    if (data == nullptr || size <= 0) {
+        fbe::audio::fail("there are no bytes to read a sound from");
+        return nullptr;
+    }
+    std::vector<std::uint8_t> file(data, data + size);
+    std::unique_ptr<fbe::audio::stream_decoder_t> first = open_stream(file);
+    if (first == nullptr) {
+        fbe::audio::fail(
+            "couldn't read the sound: it isn't WAV, FLAC, or Ogg Vorbis, or it's corrupt");
+        return nullptr;
+    }
+    std::unique_ptr<fbe::audio::sound_data_t> made = describe(first->decoder);
+    if (made == nullptr) {
+        return nullptr;
+    }
+    made->frames = count_frames(first->decoder, made->channels, size);
+    if (made->frames == 0) {
+        fbe::audio::fail("the sound has no frames");
+        return nullptr;
+    }
+    // The file's bytes don't move as it goes into the sound, which the decoder reads.
+    made->encoded = std::move(file);
+    made->give_back(std::move(first));
+    return made;
+}
+
+/// A decode on any thread, for the main thread to take: the bytes it's given, until it's run, and
+/// the sound it made, or why it couldn't.
+struct decode_t {
+    std::mutex lock;
+    std::vector<std::uint8_t> bytes;
+    bool streamed = false;
+    bool ran = false;
+    std::unique_ptr<fbe::audio::sound_data_t> made;
+    std::string error;
+};
+
+/// The decodes, by handle, of any thread; made once and never let go, as the sounds are.
+struct decodes_t {
+    std::mutex lock;
+    std::uint64_t last = 0;
+    std::map<std::uint64_t, std::unique_ptr<decode_t>> by_handle;
+};
+
+decodes_t& decodes() {
+    static auto* made = new decodes_t();
+    return *made;
+}
+
+/// The decode `handle` is for, or null. One a thread runs isn't freed meanwhile, as the main
+/// thread frees it only once it's done.
+decode_t* find_decode(std::uint64_t handle) {
+    decodes_t& all = decodes();
+    const std::scoped_lock lock(all.lock);
+    const auto at = all.by_handle.find(handle);
+    return at != all.by_handle.end() ? at->second.get() : nullptr;
+}
+
 /// Fails, for fbe_audio_error, a call that ran out of memory, and gives 0.
 std::uint64_t out_of_memory() {
     fbe::audio::out_of_memory();
@@ -179,6 +276,30 @@ std::uint64_t out_of_memory() {
 } // namespace
 
 namespace fbe::audio {
+
+std::unique_ptr<stream_decoder_t> sound_data_t::take_spare() const {
+    const std::scoped_lock lock(spare_lock);
+    if (spares.empty()) {
+        return nullptr;
+    }
+    std::unique_ptr<stream_decoder_t> spare = std::move(spares.back());
+    spares.pop_back();
+    return spare;
+}
+
+std::unique_ptr<stream_decoder_t> sound_data_t::open_decoder() const {
+    return open_stream(encoded);
+}
+
+void sound_data_t::give_back(std::unique_ptr<stream_decoder_t> decoder) const {
+    if (ma_decoder_seek_to_pcm_frame(&decoder->decoder, 0) != MA_SUCCESS) {
+        return;
+    }
+    const std::scoped_lock lock(spare_lock);
+    if (spares.size() < most_spares) {
+        spares.push_back(std::move(decoder));
+    }
+}
 
 std::shared_ptr<const sound_data_t> find_sound(std::uint64_t sound) {
     const sound_t* found = sounds().find(sound);
@@ -192,37 +313,105 @@ extern "C" {
 // A file's bytes, read at their word, can ask for more memory than there is, which fails here
 // rather than through the C API.
 FBE_AUDIO_API uint64_t fbe_sound_load(const uint8_t* data, int64_t size) try {
-    decoder_t decoder;
-    if (!open(decoder, data, size)) {
-        return 0;
-    }
-    std::unique_ptr<fbe::audio::sound_data_t> decoded = decode(decoder.decoder);
-    if (decoded == nullptr) {
-        return 0;
-    }
-    return sounds().add(std::make_unique<sound_t>(std::move(decoded)));
+    std::unique_ptr<fbe::audio::sound_data_t> made = made_sound(data, size, false);
+    return made != nullptr ? sounds().add(std::make_unique<sound_t>(std::move(made))) : 0;
 } catch (const std::bad_alloc&) {
     return out_of_memory();
 }
 
 FBE_AUDIO_API uint64_t fbe_sound_stream(const uint8_t* data, int64_t size) try {
-    decoder_t decoder;
-    if (!open(decoder, data, size)) {
-        return 0;
-    }
-    std::unique_ptr<fbe::audio::sound_data_t> streamed = describe(decoder.decoder);
-    if (streamed == nullptr) {
-        return 0;
-    }
-    streamed->frames = count_frames(decoder.decoder, streamed->channels, size);
-    if (streamed->frames == 0) {
-        fbe::audio::fail("the sound has no frames");
-        return 0;
-    }
-    streamed->encoded.assign(data, data + size);
-    return sounds().add(std::make_unique<sound_t>(std::move(streamed)));
+    std::unique_ptr<fbe::audio::sound_data_t> made = made_sound(data, size, true);
+    return made != nullptr ? sounds().add(std::make_unique<sound_t>(std::move(made))) : 0;
 } catch (const std::bad_alloc&) {
     return out_of_memory();
+}
+
+FBE_AUDIO_API int64_t fbe_sound_decoders_opened(void) {
+    return opened.load(std::memory_order_relaxed);
+}
+
+FBE_AUDIO_API uint64_t fbe_sound_begin_decode(const uint8_t* data, int64_t size,
+                                              bool streamed) try {
+    if (data == nullptr || size <= 0) {
+        fbe::audio::fail("there are no bytes to read a sound from");
+        return 0;
+    }
+    auto decode = std::make_unique<decode_t>();
+    decode->bytes.assign(data, data + size);
+    decode->streamed = streamed;
+    decodes_t& all = decodes();
+    const std::scoped_lock lock(all.lock);
+    const std::uint64_t handle = ++all.last;
+    all.by_handle.emplace(handle, std::move(decode));
+    return handle;
+} catch (const std::bad_alloc&) {
+    return out_of_memory();
+}
+
+FBE_AUDIO_API bool fbe_sound_run_decode(uint64_t decode) {
+    decode_t* found = find_decode(decode);
+    if (found == nullptr) {
+        return fbe::audio::fail("the decode was freed, or taken");
+    }
+    // Run once, by one thread: another run gives what the first did.
+    const std::scoped_lock lock(found->lock);
+    if (!found->ran) {
+        found->ran = true;
+        try {
+            found->made =
+                made_sound(found->bytes.data(), static_cast<std::int64_t>(found->bytes.size()),
+                           found->streamed);
+            if (found->made == nullptr) {
+                found->error = fbe_audio_error();
+            }
+        } catch (const std::bad_alloc&) {
+            found->error = "out of memory";
+        }
+        std::vector<std::uint8_t>().swap(found->bytes);
+    }
+    return found->made != nullptr;
+}
+
+FBE_AUDIO_API const char* fbe_sound_decode_error(uint64_t decode) {
+    decode_t* found = find_decode(decode);
+    if (found == nullptr) {
+        return "";
+    }
+    const std::scoped_lock lock(found->lock);
+    return found->error.c_str();
+}
+
+FBE_AUDIO_API uint64_t fbe_sound_take_decode(uint64_t decode) try {
+    decode_t* found = find_decode(decode);
+    if (found == nullptr) {
+        fbe::audio::fail("the decode was freed, or taken");
+        return 0;
+    }
+    std::unique_ptr<fbe::audio::sound_data_t> made;
+    {
+        const std::scoped_lock lock(found->lock);
+        if (!found->ran || found->made == nullptr) {
+            fbe::audio::fail(found->ran ? found->error : "the decode hasn't run");
+            return 0;
+        }
+        made = std::move(found->made);
+    }
+    const std::uint64_t sound = sounds().add(std::make_unique<sound_t>(std::move(made)));
+    fbe_sound_free_decode(decode);
+    return sound;
+} catch (const std::bad_alloc&) {
+    return out_of_memory();
+}
+
+FBE_AUDIO_API void fbe_sound_free_decode(uint64_t decode) {
+    std::unique_ptr<decode_t> gone;
+    decodes_t& all = decodes();
+    const std::scoped_lock lock(all.lock);
+    const auto at = all.by_handle.find(decode);
+    if (at != all.by_handle.end()) {
+        gone = std::move(at->second);
+        all.by_handle.erase(at);
+    }
 }
 
 FBE_AUDIO_API uint64_t fbe_sound_open_feed(int32_t sample_rate, int32_t channels, int32_t room,

@@ -19,6 +19,25 @@ FBE_AUDIO_API uint64_t fbe_sound_load(const uint8_t* data, int64_t size);
 // channel playing it decodes as it plays; 0 if they aren't a sound, or it has no frames, or more
 // than 8 channels.
 FBE_AUDIO_API uint64_t fbe_sound_stream(const uint8_t* data, int64_t size);
+// How many decoders of streamed sounds have been opened since the program started: one as each
+// is made, and one as a channel of it is first mixed, on the mixing thread, when it had none spare
+// as it was played: a sound keeps up to four, at their starts, from the channels that played it,
+// so a play never opens one on the main thread.
+FBE_AUDIO_API int64_t fbe_sound_decoders_opened(void);
+// A decode of the `size` bytes at `data`, which it copies, as fbe_sound_load decodes them, or
+// fbe_sound_stream keeps them if `streamed`, for fbe_sound_run_decode to run on any thread, as a
+// worker can while the main thread goes on; 0, with fbe_audio_error's message, for no bytes.
+FBE_AUDIO_API uint64_t fbe_sound_begin_decode(const uint8_t* data, int64_t size, bool streamed);
+// Runs the decode on this thread, any thread, once: whether it made a sound, as later runs say
+// too; fbe_sound_decode_error says why not. A decode is freed only once its run is done.
+FBE_AUDIO_API bool fbe_sound_run_decode(uint64_t decode);
+// Why the decode's run made no sound, "" before it runs and when it did.
+FBE_AUDIO_API const char* fbe_sound_decode_error(uint64_t decode);
+// The sound the decode's run made, which frees the decode; 0, with fbe_audio_error's message,
+// for one that hasn't run, made none, or is gone.
+FBE_AUDIO_API uint64_t fbe_sound_take_decode(uint64_t decode);
+// Lets go of a decode, and the sound it made if it isn't taken; gone already, it does nothing.
+FBE_AUDIO_API void fbe_sound_free_decode(uint64_t decode);
 // A fed sound, at `sample_rate` Hz and of `channels` channels, which the game feeds its frames as
 // they come, as a voice's from the network, and one channel plays, holding up to `room` frames
 // unplayed (1 to 60 seconds' worth). Its channel plays what it's fed, and silence while it has

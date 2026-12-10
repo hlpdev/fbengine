@@ -456,3 +456,27 @@ Function ALoopTurnedOffAtItsEndEndsThere() Throws AudioError, SoundError
         Expect(rising)
     End For
 End Function
+
+// FromBytesAsync decodes on a worker the sound FromBytes decodes on the main thread, and
+// StreamBytesAsync keeps the one StreamBytes keeps.
+@Test
+Function TheAsyncTwinsMakeTheSoundsTheMainThreadMakes() Throws AudioError, SoundError
+    Try Audio.Start(AudioDevice.MANUAL, 44100, 2)
+    Defer Audio.Stop()
+    Local bytes = Embed("data/tone.ogg")
+    Local whole = Try Sound.FromBytes(bytes)
+    Local decoded = Try Sound.FromBytesAsync(bytes).Wait()
+    Local streamed = Try Sound.StreamBytesAsync(bytes).Wait()
+    Expect(decoded.Frames() == whole.Frames())
+    Expect(!decoded.Streamed())
+    Expect(streamed.Streamed())
+    Expect(streamed.Frames() == whole.Frames())
+    // Each mixed to its end, and past, before the next plays.
+    whole.Play()
+    Local fromWhole = Audio.Mix(12000)
+    decoded.Play()
+    Local fromDecoded = Audio.Mix(12000)
+    Expect(fromDecoded == fromWhole)
+    Expect(ExpectThrows<SoundError>(Sound.FromBytesAsync([1, 2, 3, 4] As UInt8[]).Wait()) != Null)
+    Expect(ExpectThrows<SoundError>(Sound.StreamBytesAsync([]).Wait()) != Null)
+End Function

@@ -4,6 +4,12 @@
 Public Extern "C" Lib "fbengine_audio_native"
     Function fbe_sound_load(data: Ptr<UInt8>, size: Int64): UInt64
     Function fbe_sound_stream(data: Ptr<UInt8>, size: Int64): UInt64
+    Function fbe_sound_decoders_opened(): Int64
+    Function fbe_sound_begin_decode(data: Ptr<UInt8>, size: Int64, streamed: Bool): UInt64
+    Function fbe_sound_run_decode(decode: UInt64): Bool
+    Function fbe_sound_decode_error(decode: UInt64): CString
+    Function fbe_sound_take_decode(decode: UInt64): UInt64
+    Function fbe_sound_free_decode(decode: UInt64)
     Function fbe_sound_open_feed(sample_rate: Int32, channels: Int32, room: Int32,
                                  buffered: Int32): UInt64
     Function fbe_sound_feed(sound: UInt64, samples: Ptr<Float32>, frames: Int32): Int32

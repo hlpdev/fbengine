@@ -247,6 +247,95 @@ ma_data_source_vtable feed_vtable = {
     .flags = 0,
 };
 
+/// A streamed sound's channel's source: the decoder it plays from, a spare its sound gave it as it
+/// was played, or, for none, one it opens as it's first read, on the mixing thread, so a play never
+/// opens one on the main thread. The mixing thread's, but for the play that makes it and the
+/// channel's end, which gives its decoder back.
+struct stream_source_t {
+    /// First, as miniaudio's data sources' are.
+    ma_data_source_base base;
+    const fbe::audio::sound_data_t* data = nullptr;
+    std::unique_ptr<fbe::audio::stream_decoder_t> decoder;
+    /// Where it's sought to before it has a decoder.
+    ma_uint64 cursor = 0;
+    /// Whether its decoder couldn't be opened, as for want of memory: it's silent, and ends.
+    bool failed = false;
+
+    /// Its decoder, opened now if it has none, where it's sought to; null if it can't be.
+    ma_decoder* opened() {
+        if (decoder == nullptr && !failed) {
+            decoder = data->open_decoder();
+            failed = decoder == nullptr ||
+                     (cursor != 0 &&
+                      ma_decoder_seek_to_pcm_frame(&decoder->decoder, cursor) != MA_SUCCESS);
+            if (failed) {
+                decoder = nullptr;
+            }
+        }
+        return decoder != nullptr ? &decoder->decoder : nullptr;
+    }
+};
+
+// NOLINTBEGIN(misc-const-correctness, readability-non-const-parameter)
+ma_result read_stream(ma_data_source* source, void* out, ma_uint64 frames, ma_uint64* read) {
+    // NOLINTEND(misc-const-correctness, readability-non-const-parameter)
+    ma_decoder* decoder = static_cast<stream_source_t*>(source)->opened();
+    if (decoder == nullptr) {
+        *read = 0;
+        return MA_AT_END;
+    }
+    return ma_decoder_read_pcm_frames(decoder, out, frames, read);
+}
+
+ma_result seek_stream(ma_data_source* source, ma_uint64 frame) {
+    auto* from = static_cast<stream_source_t*>(source);
+    if (from->decoder == nullptr) {
+        from->cursor = frame;
+        return MA_SUCCESS;
+    }
+    return ma_decoder_seek_to_pcm_frame(&from->decoder->decoder, frame);
+}
+
+// NOLINTBEGIN(misc-const-correctness, readability-non-const-parameter)
+ma_result describe_stream(ma_data_source* source, ma_format* format, ma_uint32* channels,
+                          ma_uint32* sample_rate, ma_channel* map, size_t map_size) {
+    // NOLINTEND(misc-const-correctness, readability-non-const-parameter)
+    const fbe::audio::sound_data_t& data = *static_cast<const stream_source_t*>(source)->data;
+    *format = ma_format_f32;
+    *channels = data.channels;
+    *sample_rate = data.sample_rate;
+    if (map != nullptr) {
+        std::copy_n(data.map.begin(), std::min<std::size_t>(map_size, data.channels), map);
+    }
+    return MA_SUCCESS;
+}
+
+// NOLINTNEXTLINE(misc-const-correctness): miniaudio's signature.
+ma_result stream_cursor(ma_data_source* source, ma_uint64* cursor) {
+    const auto* from = static_cast<const stream_source_t*>(source);
+    if (from->decoder == nullptr) {
+        *cursor = from->cursor;
+        return MA_SUCCESS;
+    }
+    return ma_decoder_get_cursor_in_pcm_frames(&from->decoder->decoder, cursor);
+}
+
+// NOLINTNEXTLINE(misc-const-correctness): miniaudio's signature.
+ma_result stream_length(ma_data_source* source, ma_uint64* length) {
+    *length = static_cast<const stream_source_t*>(source)->data->frames;
+    return MA_SUCCESS;
+}
+
+ma_data_source_vtable stream_vtable = {
+    .onRead = read_stream,
+    .onSeek = seek_stream,
+    .onGetDataFormat = describe_stream,
+    .onGetCursor = stream_cursor,
+    .onGetLength = stream_length,
+    .onSetLooping = nullptr,
+    .flags = 0,
+};
+
 /// A channel: its sound's frames, read through a buffer, decoded as they play, or from its feed,
 /// into a miniaudio sound in the mix. miniaudio's init functions clear each of its structs first.
 struct voice_t {
@@ -264,12 +353,13 @@ struct voice_t {
     /// What it plays into, which it keeps while it plays, or null for the whole mix.
     std::shared_ptr<fbe::audio::bus_t> bus;
     ma_audio_buffer_ref buffer;
-    ma_decoder decoder;
+    /// A streamed sound's decoder, which it gives back to its sound as it goes.
+    stream_source_t stream;
     feed_source_t feed;
     ma_sound sound;
     gains_t gains;
     bool has_buffer = false;
-    bool has_decoder = false;
+    bool has_stream = false;
     bool has_feed = false;
     /// The main thread's: whether it's the one channel its fed sound's feed is played by, until
     /// it's stopped.
@@ -309,8 +399,8 @@ struct voice_t {
 
     /// What its sound reads from.
     ma_data_source* source() {
-        if (has_decoder) {
-            return &decoder;
+        if (has_stream) {
+            return &stream;
         }
         if (has_feed) {
             return &feed;
@@ -369,8 +459,12 @@ voice_t::~voice_t() {
     if (has_gains) {
         ma_node_uninit(&gains.base, nullptr);
     }
-    if (has_decoder) {
-        ma_decoder_uninit(&decoder);
+    if (has_stream) {
+        // A sound that's freed, which only this channel has, keeps no spares.
+        if (stream.decoder != nullptr && data.use_count() > 1) {
+            data->give_back(std::move(stream.decoder));
+        }
+        ma_data_source_uninit(&stream);
     }
     if (has_feed) {
         ma_data_source_uninit(&feed);
@@ -567,10 +661,12 @@ std::uint64_t play(std::shared_ptr<const sound_data_t> data, const play_t& how) 
     voice->data = std::move(data);
     ma_result result = MA_SUCCESS;
     if (voice->data->streamed()) {
-        const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-        result = ma_decoder_init_memory(voice->data->encoded.data(), voice->data->encoded.size(),
-                                        &config, &voice->decoder);
-        voice->has_decoder = result == MA_SUCCESS;
+        ma_data_source_config config = ma_data_source_config_init();
+        config.vtable = &stream_vtable;
+        result = ma_data_source_init(&config, &voice->stream);
+        voice->has_stream = result == MA_SUCCESS;
+        voice->stream.data = voice->data.get();
+        voice->stream.decoder = voice->data->take_spare();
     } else if (voice->data->fed()) {
         if (voice->data->feed->playing) {
             fail("a fed sound plays on one channel at a time, and one plays it");

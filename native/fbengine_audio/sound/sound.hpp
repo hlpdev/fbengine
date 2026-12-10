@@ -3,9 +3,11 @@
 // A sound, decoded whole, kept as its file to decode as it plays, or fed its frames as they come,
 // which the sounds' pool and each channel playing it share, so it stays while any of them has it.
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <miniaudio.h>
+#include <mutex>
 #include <vector>
 
 namespace fbe::audio {
@@ -37,6 +39,24 @@ struct feed_t {
     }
 };
 
+/// A decoder open over a streamed sound's file, which a channel playing it reads from.
+struct stream_decoder_t {
+    ma_decoder decoder;
+    bool open = false;
+
+    stream_decoder_t() = default;
+    stream_decoder_t(const stream_decoder_t&) = delete;
+    stream_decoder_t& operator=(const stream_decoder_t&) = delete;
+    stream_decoder_t(stream_decoder_t&&) = delete;
+    stream_decoder_t& operator=(stream_decoder_t&&) = delete;
+
+    ~stream_decoder_t() {
+        if (open) {
+            ma_decoder_uninit(&decoder);
+        }
+    }
+};
+
 struct sound_data_t {
     /// Its frames, each its channels' samples, one after another, when it's decoded whole.
     std::vector<float> samples;
@@ -47,6 +67,22 @@ struct sound_data_t {
     std::uint32_t channels = 0;
     std::uint32_t sample_rate = 0;
     std::uint64_t frames = 0;
+    /// Where each of its channels goes, as its decoder says.
+    std::array<ma_channel, 8> map{};
+    /// A streamed sound's decoders that no channel reads from, each at its start: opened as it's
+    /// made, and given back by the channels that played from them. Opening an Ogg Vorbis's reads
+    /// its codebooks, a quarter of a millisecond, so a play takes a spare, and a channel with none
+    /// opens one on the mixing thread as it's first mixed, never on the main thread.
+    mutable std::mutex spare_lock;
+    mutable std::vector<std::unique_ptr<stream_decoder_t>> spares;
+
+    /// A spare decoder, at its start, or null for none; any thread's.
+    [[nodiscard]] std::unique_ptr<stream_decoder_t> take_spare() const;
+    /// A decoder of its file opened now, at its start, or null, with fbe_audio_error's message,
+    /// when it can't be; any thread's.
+    [[nodiscard]] std::unique_ptr<stream_decoder_t> open_decoder() const;
+    /// Keeps a decoder a channel read from, at its start again, for the next play, if it has room.
+    void give_back(std::unique_ptr<stream_decoder_t> decoder) const;
 
     /// Whether each channel decodes it as it plays.
     [[nodiscard]] bool streamed() const {

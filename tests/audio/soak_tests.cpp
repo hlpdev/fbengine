@@ -92,16 +92,18 @@ TEST_CASE("thousands of sounds played and freed leave the memory as it was", "[s
     for (int round = 0; round < 20; ++round) {
         round_of(sounds, round);
     }
-    // Each round's streamed and loaded alternate, so a round is like the one two before it.
-    const long even = fbe::tests::live;
+    // Each round's streamed and loaded alternate, so a round is like the one two before it: the
+    // channels that ended in it, which the next round's plays let go, are of its streamed sounds.
     round_of(sounds, 20);
+    const long even = fbe::tests::live;
+    round_of(sounds, 21);
     const long odd = fbe::tests::live;
     const std::uint64_t bytes = fbe::tests::malloc_bytes();
     // Nothing of Catch's in the rounds but round_of's, whose first INFO or failure allocates for
     // good.
     int first_off = -1;
     long off_by = 0;
-    for (int round = 21; round < 200; ++round) {
+    for (int round = 22; round < 200; ++round) {
         round_of(sounds, round);
         const long was = round % 2 == 0 ? even : odd;
         if (first_off < 0 && fbe::tests::live != was) {
