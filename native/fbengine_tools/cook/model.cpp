@@ -9,6 +9,7 @@
 
 #include "assets/model.hpp"
 
+#include "assets/order.hpp"
 #include "cook/cook.hpp"
 #include "cook/glb.hpp"
 #include "vfs/vfs.hpp"
@@ -396,30 +397,25 @@ private:
             }
         }
 
-        std::vector<unsigned int> ordered(indices.size());
-        meshopt_optimizeVertexCache(ordered.data(), indices.data(), indices.size(), vertices);
+        // Its positions' floats, which say how its triangles draw over each other, when they're
+        // floats; the engine's load of a game's source orders it the same way.
+        std::vector<float> points;
         if (positions.type == gltf::AccessorType::Vec3 &&
             positions.componentType == gltf::ComponentType::Float && !positions.normalized) {
             // The positions' stream, the first of POSITION's name, which a target's come after.
             const auto points_of = std::ranges::find_if(streams, [](const stream_t& stream) {
                 return stream.attribute->name == "POSITION";
             });
-            std::vector<float> points(vertices * 3);
+            points.resize(vertices * 3);
             std::memcpy(points.data(), points_of->bytes.data(), points.size() * sizeof(float));
-            meshopt_optimizeOverdraw(indices.data(), ordered.data(), ordered.size(), points.data(),
-                                     vertices, 3 * sizeof(float), 1.05F);
-        } else {
-            indices = ordered;
         }
-        std::vector<unsigned int> remap(vertices);
-        const std::size_t kept = meshopt_optimizeVertexFetchRemap(remap.data(), indices.data(),
-                                                                  indices.size(), vertices);
-        meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), remap.data());
+        const assets::vertex_order_t order = assets::order_triangles(indices, vertices, points);
+        const std::size_t kept = order.kept;
 
         for (stream_t& stream : streams) {
             blob_t remapped(kept * stream.size);
             meshopt_remapVertexBuffer(remapped.data(), stream.bytes.data(), vertices, stream.size,
-                                      remap.data());
+                                      order.remap.data());
             const gltf::Accessor& like = m_asset.accessors[stream.attribute->accessorIndex];
             stream.attribute->accessorIndex =
                 packed_accessor(like, remapped, kept, gltf::BufferTarget::ArrayBuffer,

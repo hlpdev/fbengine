@@ -693,6 +693,39 @@ TEST_CASE("a long chain of nodes takes time as its nodes do", "[assets]") {
     REQUIRE(failure(built.json(round, built.data_uri())) == assets::failure_t::INVALID_DATA);
 }
 
+TEST_CASE("a model from a game's source is ordered as its cook is, unless its sidecar says "
+          "optimize = false",
+          "[assets]") {
+    const test::temp_folder_t folder;
+    builder_t built;
+    // Its second vertex is one no triangle uses, which its cook leaves out.
+    built.positions({ 0, 0, 0, 5, 5, 5, 1, 0, 0, 0, 1, 0 });
+    // Normals, so its vertices aren't taken apart for flat ones.
+    built.floats("VEC3", 4, { 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 });
+    built.indices({ 0, 2, 3 });
+    const std::string json = built.json(
+        R"(,"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2}]}])",
+        built.data_uri());
+    folder.write("tri.gltf", json);
+    folder.write("kept.gltf", json);
+    folder.write("kept.gltf.toml", "# as it is\noptimize = false\n");
+    vfs::vfs_t files;
+    files.mount(path("res://"), vfs::folder(folder.path));
+    const auto vertices = [&](std::string_view at, bool source) {
+        assets::load_t load;
+        load.kind = assets::load_kind_t::MODEL;
+        load.path = path(at);
+        load.options.source = source;
+        load.files = files.view();
+        assets::run_load(load, nullptr);
+        REQUIRE_FALSE(load.error.has_value());
+        return load.model.meshes.at(0).primitives.at(0).positions.size();
+    };
+    CHECK(vertices("res://tri.gltf", true) == 3);
+    CHECK(vertices("res://tri.gltf", false) == 4);
+    CHECK(vertices("res://kept.gltf", true) == 4);
+}
+
 TEST_CASE("a load reads its file and its sidecar through one view of the mounts", "[assets]") {
     const test::temp_folder_t first;
     const test::temp_folder_t second;
@@ -944,21 +977,24 @@ TEST_CASE("an image file a texture's shared of already is left undecoded", "[ass
     REQUIRE(assets::shared_file("res://wall.png", assets::shared_hash(wall.data(), 8)) != file);
 }
 
-TEST_CASE("an image's sidecar says srgb at its top, or doesn't", "[assets]") {
-    REQUIRE(assets::sidecar_srgb("srgb = true\n") == true);
-    REQUIRE(assets::sidecar_srgb(
-                "# a normal map\r\nmipmaps = true\r\n  srgb=false  # numbers\r\n") == false);
-    REQUIRE(assets::sidecar_srgb("") == std::nullopt);
-    REQUIRE(assets::sidecar_srgb("compression = \"bc7\"\n") == std::nullopt);
-    REQUIRE(assets::sidecar_srgb("# srgb = false\n") == std::nullopt);
-    REQUIRE(assets::sidecar_srgb("srgb_too = false\n") == std::nullopt);
+TEST_CASE("a sidecar says a key, as an image's srgb, at its top, or doesn't", "[assets]") {
+    REQUIRE(assets::sidecar_says("srgb = true\n", "srgb") == true);
+    REQUIRE(assets::sidecar_says("# a normal map\r\nmipmaps = true\r\n  srgb=false  # numbers\r\n",
+                                 "srgb") == false);
+    REQUIRE(assets::sidecar_says("", "srgb") == std::nullopt);
+    REQUIRE(assets::sidecar_says("compression = \"bc7\"\n", "srgb") == std::nullopt);
+    REQUIRE(assets::sidecar_says("# srgb = false\n", "srgb") == std::nullopt);
+    REQUIRE(assets::sidecar_says("srgb_too = false\n", "srgb") == std::nullopt);
     // Another table's isn't the image's.
-    REQUIRE(assets::sidecar_srgb("[images]\nsrgb = false\n") == std::nullopt);
-    REQUIRE(assets::sidecar_srgb("srgb = 1\n") == std::nullopt);
+    REQUIRE(assets::sidecar_says("[images]\nsrgb = false\n", "srgb") == std::nullopt);
+    REQUIRE(assets::sidecar_says("srgb = 1\n", "srgb") == std::nullopt);
     // A key in quotes is the same key.
-    REQUIRE(assets::sidecar_srgb("\"srgb\" = false\n") == false);
-    REQUIRE(assets::sidecar_srgb("'srgb' = true\n") == true);
-    REQUIRE(assets::sidecar_srgb("\"srgb' = true\n") == std::nullopt);
+    REQUIRE(assets::sidecar_says("\"srgb\" = false\n", "srgb") == false);
+    REQUIRE(assets::sidecar_says("'srgb' = true\n", "srgb") == true);
+    REQUIRE(assets::sidecar_says("\"srgb' = true\n", "srgb") == std::nullopt);
+    // A model's says optimize, and what one key says isn't another's.
+    REQUIRE(assets::sidecar_says("optimize = false\n", "optimize") == false);
+    REQUIRE(assets::sidecar_says("srgb = false\n", "optimize") == std::nullopt);
 }
 
 TEST_CASE("a glTF's image file is read as its model reads it, and its sidecar can't say otherwise",

@@ -1108,6 +1108,24 @@ TEST_CASE("files' images are transcoded to what the started GPU samples", "[gpu]
     stop_gpu();
 }
 
+TEST_CASE("the loads asked for after fbe_assets_set_source read a game's source, until it's "
+          "turned off",
+          "[gpu]") {
+    const auto source = [] {
+        const std::uint64_t load =
+            fbe_assets_load(FBE_ASSETS_MODEL, "res://none.gltf", false, false);
+        REQUIRE(load != 0);
+        const bool from_source = assets::loads().get(load)->options.source;
+        CHECK(fbe_assets_free(load));
+        return from_source;
+    };
+    CHECK_FALSE(source());
+    fbe_assets_set_source(true);
+    CHECK(source());
+    fbe_assets_set_source(false);
+    CHECK_FALSE(source());
+}
+
 TEST_CASE("a file's 8-bit image's alpha is seen, and a reload's is the new one's", "[gpu]") {
     start();
     std::vector<std::uint8_t> clear(64, 0xFF);

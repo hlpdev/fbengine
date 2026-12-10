@@ -413,11 +413,15 @@ Public Final Class Assets
     /// Mounts a debug build's files at res://: the folder `folder`, which it watches, as
     /// WatchFolders does, so what changes there reloads as the game runs, as a game's module `res`
     /// from fbengine_tools' build step does. A folder that can't be watched throws an IOError.
+    /// Models loaded from then on have their triangles and vertices ordered as the cooker orders
+    /// them, unless their ModelSettings say Optimize = False, so a debug build has a release's
+    /// triangles in the same order, and what goes by their order, as collision does, goes the same.
     @MainThread
     Public Static Method MountSource(folder: String) Throws IOError
         MountFolder("res://", Path(folder))
         Try WatchFolders()
         fromSource = True
+        fbe_assets_set_source(True)
     End Method
 
     // Whether the game runs from its files as they are, not cooked, as a debug build's does.

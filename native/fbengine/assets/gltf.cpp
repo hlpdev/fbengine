@@ -8,6 +8,7 @@
 // what isn't base64.
 
 #include "assets/model.hpp"
+#include "assets/order.hpp"
 #include "assets/shared.hpp"
 
 #include <algorithm>
@@ -198,10 +199,10 @@ public:
         }
         for (const gltf::Sampler& sampler : m_asset.samplers) {
             model.samplers.push_back({
-                .mag = sampler.magFilter ? static_cast<std::int32_t>(*sampler.magFilter) : 0,
-                .min = sampler.minFilter ? static_cast<std::int32_t>(*sampler.minFilter) : 0,
-                .wrap_u = static_cast<std::int32_t>(sampler.wrapS),
-                .wrap_v = static_cast<std::int32_t>(sampler.wrapT),
+                .mag = sampler.magFilter ? std::to_underlying(*sampler.magFilter) : 0,
+                .min = sampler.minFilter ? std::to_underlying(*sampler.minFilter) : 0,
+                .wrap_u = std::to_underlying(sampler.wrapS),
+                .wrap_v = std::to_underlying(sampler.wrapT),
             });
         }
         decode_nodes(model);
@@ -840,8 +841,10 @@ private:
                 return std::unexpected(std::move(bytes.error()));
             }
             if (const result_t<bytes_t> sidecar = read_uri(uri->uri, nullptr, ".toml"); sidecar) {
-                const std::optional<bool> says = sidecar_srgb(std::string_view(
-                    reinterpret_cast<const char*>(sidecar->data()), sidecar->size()));
+                const std::optional<bool> says =
+                    sidecar_says(std::string_view(reinterpret_cast<const char*>(sidecar->data()),
+                                                  sidecar->size()),
+                                 "srgb");
                 if (says && (*says ? numbers : srgb)) {
                     return fail(std::format("it reads {} as {}, and {}.toml says srgb = {}",
                                             source.path, *says ? "numbers, not a color" : "a color",
@@ -1004,6 +1007,9 @@ private:
         if (result_t<void> indexed = read_indices(primitive, made); !indexed) {
             return std::unexpected(std::move(indexed.error()));
         }
+        if (m_options.order) {
+            order(primitive, made);
+        }
         if (made.topology == topology_t::TRIANGLES && made.normals.empty()) {
             flatten(made);
         }
@@ -1110,6 +1116,42 @@ private:
             break;
         }
         return {};
+    }
+
+    // Orders a list of whole triangles as the cooker does a primitive it optimizes, before any
+    // flat normals take its vertices apart, as they would its cook's: by the same triangles,
+    // vertices, and positions, whose floats it goes by only when the file's are floats.
+    void order(const gltf::Primitive& primitive, primitive_t& made) const {
+        const gltf::Accessor& positions =
+            m_asset.accessors[primitive.findAttribute("POSITION")->accessorIndex];
+        const std::size_t listed = primitive.indicesAccessor
+                                       ? m_asset.accessors[*primitive.indicesAccessor].count
+                                       : positions.count;
+        if (primitive.type != gltf::PrimitiveType::Triangles || listed == 0 || listed % 3 != 0) {
+            return;
+        }
+        std::vector<float> points;
+        if (positions.type == gltf::AccessorType::Vec3 &&
+            positions.componentType == gltf::ComponentType::Float && !positions.normalized) {
+            points.reserve(made.positions.size() * 3);
+            for (const vec3_t& point : made.positions) {
+                points.insert(points.end(), point.begin(), point.end());
+            }
+        }
+        const vertex_order_t ordered = order_triangles(made.indices, made.positions.size(), points);
+        reorder(made.positions, ordered);
+        reorder(made.normals, ordered);
+        reorder(made.tangents, ordered);
+        reorder(made.uv0, ordered);
+        reorder(made.uv1, ordered);
+        reorder(made.colors, ordered);
+        reorder(made.joints, ordered);
+        reorder(made.weights, ordered);
+        for (morph_target_t& target : made.targets) {
+            reorder(target.positions, ordered);
+            reorder(target.normals, ordered);
+            reorder(target.tangents, ordered);
+        }
     }
 
     // Takes the triangles' vertices apart, so each has its own, and gives each its triangle's
@@ -1527,7 +1569,7 @@ private:
 
 } // namespace
 
-std::optional<bool> sidecar_srgb(std::string_view text) {
+std::optional<bool> sidecar_says(std::string_view text, std::string_view key) {
     while (!text.empty()) {
         const std::size_t end = text.find('\n');
         std::string_view line = text.substr(0, end);
@@ -1550,12 +1592,12 @@ std::optional<bool> sidecar_srgb(std::string_view text) {
             continue;
         }
         // A key can be in quotes, as TOML has it.
-        std::string_view key = trimmed(line.substr(0, equals));
-        if (key.size() >= 2 && (key.front() == '"' || key.front() == '\'') &&
-            key.back() == key.front()) {
-            key = key.substr(1, key.size() - 2);
+        std::string_view named = trimmed(line.substr(0, equals));
+        if (named.size() >= 2 && (named.front() == '"' || named.front() == '\'') &&
+            named.back() == named.front()) {
+            named = named.substr(1, named.size() - 2);
         }
-        if (key != "srgb") {
+        if (named != key) {
             continue;
         }
         const std::string_view value = trimmed(line.substr(equals + 1));

@@ -31,6 +31,9 @@ struct load_options_t {
     bool linear = false;
     /// Whether it reads its file's sidecar, as an Asset's load does, for its import settings.
     bool settings = false;
+    /// Whether its file is a game's source, as it is, not cooked: a model's triangles and vertices
+    /// are then ordered as the cooker orders them, unless its sidecar says `optimize = false`.
+    bool source = false;
     transcode_t transcode = transcode_t::RGBA8;
     /// A file of more bytes than this is failed before they're allocated.
     std::uint64_t most = UINT64_MAX;

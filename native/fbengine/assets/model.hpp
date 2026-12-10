@@ -234,9 +234,9 @@ struct model_t {
 /// a pak: the cooker's, for an image that models read both ways, as wall.png.linear.ktx2.
 inline constexpr std::string_view linear_cook = ".linear.ktx2";
 
-/// Whether an image's sidecar, its import settings' TOML, says `srgb`, at its top, and what; none
-/// for one that doesn't say.
-std::optional<bool> sidecar_srgb(std::string_view text);
+/// Whether a file's sidecar, its import settings' TOML, says `key`, true or false, at its top, as
+/// an image's says `srgb` and a model's `optimize`, and what; none for one that doesn't say.
+std::optional<bool> sidecar_says(std::string_view text, std::string_view key);
 
 struct model_options_t {
     /// What Basis Universal KTX2 images are transcoded to.
@@ -248,6 +248,9 @@ struct model_options_t {
     /// Whether it decodes its images; without, each is there, and empty, as the cooker's check of
     /// a glTF has them.
     bool images = true;
+    /// Whether each list of triangles is ordered as the cooker orders a model it optimizes
+    /// (assets/order.hpp), for a model loaded from a game's source, which is then its cook's.
+    bool order = false;
     /// Whether a texture of a file, shared_file's, decoded as a color or not, is there already, on
     /// the threads that decode: then the image is left undecoded, its file's bytes in its source.
     std::function<bool(std::string_view file, bool srgb)> shared;

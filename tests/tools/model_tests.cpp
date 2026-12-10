@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -229,6 +231,71 @@ TEST_CASE("a glTF cooked without optimizing keeps its order, in a binary glTF", 
     const assets::primitive_t& primitive = cooked.model.meshes.at(0).primitives.at(0);
     REQUIRE(primitive.positions == grid.positions);
     REQUIRE(primitive.indices == grid.indices);
+}
+
+namespace {
+
+// Whether two arrays have the same bits, so a -0 isn't a 0.
+template <typename T>
+bool same_bits(const std::vector<T>& a, const std::vector<T>& b) {
+    return a.size() == b.size() &&
+           (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
+void require_same_bits(const assets::primitive_t& a, const assets::primitive_t& b) {
+    REQUIRE(a.indices == b.indices);
+    REQUIRE(same_bits(a.positions, b.positions));
+    REQUIRE(same_bits(a.normals, b.normals));
+    REQUIRE(same_bits(a.tangents, b.tangents));
+    REQUIRE(same_bits(a.uv0, b.uv0));
+    REQUIRE(same_bits(a.uv1, b.uv1));
+    REQUIRE(same_bits(a.colors, b.colors));
+    REQUIRE(same_bits(a.joints, b.joints));
+    REQUIRE(same_bits(a.weights, b.weights));
+    REQUIRE(a.targets.size() == b.targets.size());
+    for (std::size_t i = 0; i < a.targets.size(); ++i) {
+        REQUIRE(same_bits(a.targets[i].positions, b.targets[i].positions));
+        REQUIRE(same_bits(a.targets[i].normals, b.targets[i].normals));
+        REQUIRE(same_bits(a.targets[i].tangents, b.targets[i].tangents));
+    }
+}
+
+} // namespace
+
+TEST_CASE("a glTF loaded from its source, as a debug build loads it, has its cook's triangles and "
+          "vertices, in the same order, bit for bit",
+          "[tools]") {
+    const grid_t grid;
+    std::string json = grid.json(false);
+    if (GENERATE(false, true)) {
+        // Without normals, the engine takes the vertices apart for flat ones, in its triangles'
+        // order.
+        const std::string normal = R"("NORMAL":3,)";
+        json.erase(json.find(normal), normal.size());
+    }
+    const test::temp_folder_t folder;
+    folder.write("grid.gltf", json);
+    folder.write("grid.bin", grid.bin);
+    vfs::vfs_t files;
+    files.mount(path("res://"), vfs::folder(folder.path));
+    const vfs::bytes_t source = *files.read(path("res://grid.gltf"));
+    const assets::result_t<assets::model_t> loaded =
+        assets::decode_model(path("res://grid.gltf"), source, files.view(), { .order = true });
+    REQUIRE(loaded.has_value());
+    const std::expected<tools::bytes_t, tools::error_t> bytes =
+        tools::cook_model(source, path("res://grid.gltf"), files.view(), { .optimize = true });
+    REQUIRE(bytes.has_value());
+    const assets::result_t<assets::model_t> cooked =
+        assets::decode_model(path("res://grid.gltf"), *bytes, files.view(), {});
+    REQUIRE(cooked.has_value());
+    require_same_bits(loaded->meshes.at(0).primitives.at(0), cooked->meshes.at(0).primitives.at(0));
+
+    // Not ordered, it's as its file has it, which isn't its cook's order.
+    const assets::result_t<assets::model_t> as_is =
+        assets::decode_model(path("res://grid.gltf"), source, files.view(), {});
+    REQUIRE(as_is.has_value());
+    REQUIRE_FALSE(same_bits(as_is->meshes.at(0).primitives.at(0).positions,
+                            cooked->meshes.at(0).primitives.at(0).positions));
 }
 
 TEST_CASE("a glTF the engine wouldn't load isn't cooked", "[tools]") {

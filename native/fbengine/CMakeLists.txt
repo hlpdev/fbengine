@@ -7,11 +7,12 @@ target_include_directories(fbengine_native PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(fbengine_native PRIVATE FBE_BUILDING
                            FBE_VERSION="${FBENGINE_VERSION}")
 # What it links, which the tests' static library of its sources links too: SDL; FreeType,
-# HarfBuzz, and SheenBidi for text; stb, KTX, and fastgltf for assets; and the GPU's Vulkan,
-# through volk and VMA, and SPIRV-Tools, which validates a game's shader; and Monocypher, which
-# opens an encrypted pak.
+# HarfBuzz, and SheenBidi for text; stb, KTX, and fastgltf for assets, and meshoptimizer, which
+# orders a model loaded from a game's source as the cooker does; and the GPU's Vulkan, through
+# volk and VMA, and SPIRV-Tools, which validates a game's shader; and Monocypher, which opens an
+# encrypted pak.
 set(fbengine_links SDL3::SDL3-static freetype fbengine_harfbuzz fbengine_sheenbidi fbengine_stb
-    ktx_read fastgltf::fastgltf volk Vulkan::Headers fbengine_vma SPIRV-Tools-static
+    ktx_read fastgltf::fastgltf meshoptimizer volk Vulkan::Headers fbengine_vma SPIRV-Tools-static
     fbengine_monocypher)
 target_link_libraries(fbengine_native PRIVATE ${fbengine_links})
 # The simdjson fastgltf fetched, whatever else is installed (cmake/assets.cmake).

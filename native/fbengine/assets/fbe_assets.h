@@ -61,6 +61,11 @@ FBE_API uint64_t fbe_assets_load(int32_t kind, const char* path, bool linear, bo
 // Starts loading the file at `path` on the workers, and gives the load, which the hand-over
 // after it's done gives the FB side as its ticket; 0 as fbe_assets_load gives it.
 FBE_API uint64_t fbe_assets_load_async(int32_t kind, const char* path, bool linear, bool settings);
+// Whether the loads asked for from now on read a game's source, its files as they are, not cooked,
+// as a debug build's MountSource mounts them: a model's lists of triangles are then ordered as the
+// cooker orders them, unless its sidecar says `optimize = false`, so its triangles and vertices
+// are its cook's, in the same order. False at first.
+FBE_API void fbe_assets_set_source(bool source);
 // A bytes load of the file at `path` on the workers, as fbe_assets_load_async's, of 2147483647
 // bytes at most, as many as an FB array holds, which more fails before they're allocated.
 FBE_API uint64_t fbe_assets_read_async(const char* path);

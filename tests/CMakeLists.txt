@@ -1888,6 +1888,7 @@ add_executable(fbengine_assets_tests assets/images_tests.cpp assets/models_tests
                assets/fuzz_tests.cpp assets/files.cpp
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/image.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/gltf.cpp"
+               "${PROJECT_SOURCE_DIR}/native/fbengine/assets/order.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/shared.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/stb.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/loads.cpp"
@@ -1912,7 +1913,7 @@ if(FBENGINE_SANITIZE)
   set_source_files_properties(assets/stb_write.c PROPERTIES COMPILE_OPTIONS -fno-sanitize=shift)
 endif()
 target_link_libraries(fbengine_assets_tests PRIVATE Catch2::Catch2WithMain fbengine_stb_write ktx
-                      fastgltf::fastgltf fbengine_monocypher)
+                      fastgltf::fastgltf meshoptimizer fbengine_monocypher)
 fbengine_set_warnings(fbengine_assets_tests)
 # libktx is UCRT's here, as the DLLs are (cmake/assets.cmake).
 if(MINGW)
@@ -2259,6 +2260,7 @@ add_executable(fbengine_tools_tests tools/cook_tests.cpp tools/model_tests.cpp a
                "${PROJECT_SOURCE_DIR}/native/fbengine_tools/cook/model.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine_tools/cook/stb.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/gltf.cpp"
+               "${PROJECT_SOURCE_DIR}/native/fbengine/assets/order.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/shared.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/assets/image.cpp"
                "${PROJECT_SOURCE_DIR}/native/fbengine/jobs/jobs.cpp"

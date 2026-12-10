@@ -29,6 +29,7 @@
 #endif
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <exception>
 #include <format>
@@ -57,6 +58,9 @@ int32_t failure_of(fbe::vfs::failure_t failure) {
     }
     return FBE_ASSETS_OTHER;
 }
+
+// Whether loads read a game's source, as fbe_assets_set_source says.
+std::atomic<bool> from_source = false;
 
 // How the last load that gave 0 failed.
 thread_local int32_t load_failure = FBE_ASSETS_OTHER;
@@ -92,6 +96,7 @@ std::shared_ptr<assets::load_t> made(int32_t kind, const char* path, bool linear
     load->path = std::move(*parsed);
     load->options.linear = linear;
     load->options.settings = settings;
+    load->options.source = from_source;
     load->options.transcode = fbe::texture::device_transcode();
     load->files = fbe::vfs::files().view();
     return load;
@@ -146,6 +151,10 @@ FBE_API uint64_t fbe_assets_load(int32_t kind, const char* path, bool linear, bo
 FBE_API uint64_t fbe_assets_load_async(int32_t kind, const char* path, bool linear, bool settings) {
     return guarded<uint64_t>(
         0, [&] -> uint64_t { return on_the_workers(made(kind, path, linear, settings)); });
+}
+
+FBE_API void fbe_assets_set_source(bool source) {
+    from_source = source;
 }
 
 FBE_API uint64_t fbe_assets_read_async(const char* path) {

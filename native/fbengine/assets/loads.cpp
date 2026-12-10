@@ -82,7 +82,8 @@ void run_load_here(load_t& load, jobs_t* jobs) {
         load.progress = 1;
         return;
     }
-    if (load.options.settings) {
+    // A model from a game's source reads its sidecar for `optimize`, as its cook did.
+    if (load.options.settings || (load.options.source && load.kind == load_kind_t::MODEL)) {
         const std::optional<vfs::path_t> sidecar = sidecar_of(load.path);
         if (sidecar) {
             stamp(load, *sidecar);
@@ -116,6 +117,8 @@ void run_load_here(load_t& load, jobs_t* jobs) {
             .jobs = jobs,
             .progress =
                 [&load](float done) { load.progress = read_part + ((1 - read_part) * done); },
+            .order = load.options.source &&
+                     (!load.settings || sidecar_says(*load.settings, "optimize").value_or(true)),
             .shared = shared_known,
             // Its buffers' and images', each from before it's read, whether it decodes or not.
             .stamps = &load.stamps,
