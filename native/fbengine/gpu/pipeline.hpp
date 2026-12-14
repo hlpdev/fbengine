@@ -5,6 +5,7 @@
 
 #include "gpu/shader.hpp"
 #include "gpu/vulkan.hpp"
+#include "jobs/jobs.hpp"
 
 #include <array>
 #include <cstddef>
@@ -71,6 +72,21 @@ VkPipelineLayout pipeline_layout();
 /// The pipeline `desc` describes, made the first time it's asked for; VK_NULL_HANDLE, with
 /// fbe_error's why, if it can't be.
 VkPipeline pipeline(const pipeline_desc_t& desc);
+
+/// Starts making a pipeline on a worker, unless it's made or being made, which Vulkan allows, for
+/// pipeline() to take as it's asked for, waiting for it if it's not done yet: so a frame's new
+/// pipelines are made side by side, and one prepared early is there as it's first drawn. False,
+/// with fbe_error's why, if it can't be started; it's then made, or refused, as it's asked for.
+bool start_pipeline(const pipeline_desc_t& desc);
+
+/// Runs `work` on a worker once every pipeline being made is.
+void after_pipelines_made(work_t work);
+
+/// How many pipelines have been started that no one's taken yet, for tests.
+std::size_t pipelines_making();
+
+/// Takes those workers have made in among those made, as each Flip does.
+void take_pipelines_made();
 
 /// Destroys the pipelines of `shader` and its module, which nothing the GPU's doing uses, as a
 /// game's shader's code goes once nothing has it.

@@ -9,6 +9,7 @@
 #include "gpu/graph.hpp"
 #include "gpu/pipeline.hpp"
 #include "gpu/vulkan.hpp"
+#include "jobs/jobs.hpp"
 #include "morph/morph.hpp"
 #include "render/drawing.hpp"
 #include "render/render.hpp"
@@ -132,6 +133,37 @@ gpu::pipeline_desc_t sky_desc(VkFormat format, VkSampleCountFlagBits samples, bo
 }
 
 } // namespace
+
+namespace {
+
+/// fbe_render_prepare's, while it runs.
+bool prepare_running = false;
+
+} // namespace
+
+bool preparing() {
+    return prepare_running;
+}
+
+void start_pipelines(const recorded_pass_t& pass) {
+    if (gpu::lost()) {
+        return;
+    }
+    for (const view_batches_t& view : pass.views) {
+        std::optional<std::uint64_t> started;
+        for (const batch_t& batch : view.batches) {
+            if (started == batch.key) {
+                continue;
+            }
+            started = batch.key;
+            // One that can't be started is made, or refused, as the pass is recorded.
+            static_cast<void>(gpu::start_pipeline(
+                batch.sky != 0 ? sky_desc(pass.format, pass.samples, pass.stored)
+                               : desc_of(batch.key, pass.format, pass.samples, view.flipped,
+                                         pass.shadows, pass.prepass, pass.stored)));
+        }
+    }
+}
 
 void record_pass(VkCommandBuffer commands, const recorded_pass_t& pass) {
     if (pass.clear_color || pass.clear_depth) {
@@ -966,7 +998,7 @@ bool draw_camera(std::uint32_t slot, float tween) {
         return true;
     }
     const scene::tweened_t tweened(tween);
-    auto pass = std::make_shared<recorded_pass_t>();
+    const auto pass = std::make_shared<recorded_pass_t>();
     // The pixels it covers, in float first, since a viewport can be further out than an int counts,
     // and the viewport itself no further than the device takes: past that, it's cut there.
     const auto most_x = static_cast<float>(target_width);
@@ -1036,10 +1068,12 @@ bool draw_camera(std::uint32_t slot, float tween) {
     const bool temporal = camera.hdr && camera.temporal_aa;
     const bool occludes = camera.ambient_occlusion > 0.0F;
     const VkExtent2D full_size{ .width = target_width, .height = target_height };
-    history_t* history = temporal ? history_of(camera, target, full_size,
-                                               { view.x, view.y, view.width, view.height })
-                                  : nullptr;
-    if (temporal && history == nullptr) {
+    // A camera prepared moves its history on by nothing: it's drawn this frame too.
+    history_t* history =
+        temporal && !preparing()
+            ? history_of(camera, target, full_size, { view.x, view.y, view.width, view.height })
+            : nullptr;
+    if (temporal && !preparing() && history == nullptr) {
         return false;
     }
     const std::array<float, 2> jitter =
@@ -1065,6 +1099,13 @@ bool draw_camera(std::uint32_t slot, float tween) {
     pass->format = format;
     pass->samples = samples;
     pass->stored = camera.stored_values;
+    if (preparing()) {
+        if (temporal || occludes) {
+            start_pipelines(*prepass_of(pass->views.back(), *pass));
+        }
+        start_pipelines(*pass);
+        return true;
+    }
     const bool whole = from_x == 0 && from_y == 0 && pass->scissor.extent.width == target_width &&
                        pass->scissor.extent.height == target_height;
     const std::array<float, 4> clear_rgba = cleared_with(camera);
@@ -1128,6 +1169,7 @@ bool draw_camera(std::uint32_t slot, float tween) {
     if (image == gpu::no_resource) {
         return false;
     }
+    start_pipelines(*pass);
     const bool drawn = gpu::add_pass({
         .name = "camera",
         .colors = { {
@@ -1177,9 +1219,55 @@ bool draw_camera(std::uint32_t slot, float tween) {
            add_fxaa(camera, done, into, full_size, drawn_format, samples, pass->scissor);
 }
 
+namespace {
+
+bool prepare_camera(std::uint32_t slot) {
+    prepare_running = true;
+    bool prepared = false;
+    try {
+        prepared = draw_camera(slot, 1.0F);
+    } catch (...) {
+        prepare_running = false;
+        throw;
+    }
+    prepare_running = false;
+    return prepared;
+}
+
+} // namespace
+
 } // namespace fbe::render
 
 extern "C" {
+
+FBE_API bool fbe_render_prepare(uint64_t camera) try {
+    std::uint32_t slot = fbe::scene::none;
+    fbe::scene::view_t view;
+    bool shows = false;
+    if (!fbe::render::drawn_view(camera, 1.0F, 1.0F, 1.0F, slot, view, shows)) {
+        return false;
+    }
+    if (!fbe_gpu_started() && !fbe_gpu_start()) {
+        return false;
+    }
+    if (!fbe::render::has_target(slot)) {
+        return false;
+    }
+    // A lost GPU makes nothing, so there's nothing to make early.
+    return fbe::gpu::lost() || fbe::render::prepare_camera(slot);
+} catch (const std::bad_alloc&) {
+    return fbe::fail("out of memory");
+}
+
+FBE_API uint64_t fbe_render_prepared(void) try {
+    const std::uint64_t ticket = fbe::new_ticket();
+    fbe::gpu::after_pipelines_made(
+        [ticket] { fbe::jobs().to_main([ticket] { fbe::hand_to_fb(ticket); }); });
+    return ticket;
+} catch (const std::bad_alloc&) {
+    fbe::fail("out of memory");
+    return 0;
+}
 
 FBE_API bool fbe_render_camera(uint64_t camera, float tween) try {
     std::uint32_t slot = fbe::scene::none;

@@ -59,6 +59,11 @@ bool read_lists(std::uint64_t camera, float target_width, float target_height, f
                 lists_t& lists);
 
 /// Everything a camera draws from a view of it.
+/// Whether a camera's being prepared, not drawn (fbe_render_prepare): everything of its world it
+/// could draw is taken, wherever it is and shown or not, and its passes start their pipelines and
+/// send what they'd draw, but aren't added.
+bool preparing();
+
 void read_view(const scene::camera_t& camera, const scene::view_t& view,
                const scene::tweened_t& tweened, lists_t& lists);
 

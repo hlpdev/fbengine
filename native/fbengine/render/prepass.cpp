@@ -18,22 +18,8 @@
 
 namespace fbe::render {
 
-gpu::resource_t add_prepass(const view_batches_t& view, const recorded_pass_t& scene_pass,
-                            std::vector<std::pair<gpu::resource_t, gpu::use_t>> uses,
-                            VkExtent2D size) {
-    const gpu::transient_t target{
-        .width = size.width,
-        .height = size.height,
-        .format = FBE_TEXTURE_RGBA16F,
-        .depth = true,
-    };
-    if (!gpu::reserve_transient(target)) {
-        return gpu::no_resource;
-    }
-    const gpu::resource_t made = gpu::transient_resource(target);
-    if (made == gpu::no_resource) {
-        return gpu::no_resource;
-    }
+std::shared_ptr<recorded_pass_t> prepass_of(const view_batches_t& view,
+                                            const recorded_pass_t& scene_pass) {
     auto pass = std::make_shared<recorded_pass_t>();
     pass->viewport = scene_pass.viewport;
     pass->scissor = scene_pass.scissor;
@@ -50,6 +36,27 @@ gpu::resource_t add_prepass(const view_batches_t& view, const recorded_pass_t& s
         }
     }
     pass->views.push_back(std::move(only));
+    return pass;
+}
+
+gpu::resource_t add_prepass(const view_batches_t& view, const recorded_pass_t& scene_pass,
+                            std::vector<std::pair<gpu::resource_t, gpu::use_t>> uses,
+                            VkExtent2D size) {
+    const gpu::transient_t target{
+        .width = size.width,
+        .height = size.height,
+        .format = FBE_TEXTURE_RGBA16F,
+        .depth = true,
+    };
+    if (!gpu::reserve_transient(target)) {
+        return gpu::no_resource;
+    }
+    const gpu::resource_t made = gpu::transient_resource(target);
+    if (made == gpu::no_resource) {
+        return gpu::no_resource;
+    }
+    const std::shared_ptr<recorded_pass_t> pass = prepass_of(view, scene_pass);
+    start_pipelines(*pass);
     const bool added = gpu::add_pass({
         .name = "prepass",
         .colors = { {

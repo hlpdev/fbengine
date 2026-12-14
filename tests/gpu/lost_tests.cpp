@@ -93,7 +93,8 @@ constexpr std::string_view asks_nothing_names =
     "fbe_model_image_levels fbe_model_image_name fbe_model_invalid fbe_model_material "
     "fbe_model_material_image fbe_model_material_name fbe_model_material_same fbe_model_scene "
     "fbe_model_scene_count fbe_model_spawn fbe_render_draw_lights fbe_render_draws "
-    "fbe_render_lights fbe_render_set_shadow_atlas_limit fbe_render_shadow_atlas_limit "
+    "fbe_render_lights fbe_render_prepared fbe_render_set_shadow_atlas_limit "
+    "fbe_render_shadow_atlas_limit "
     "fbe_material_parameter fbe_material_set_parameter fbe_material_set_shader fbe_material_shader "
     "fbe_shader_alive fbe_shader_check fbe_shader_is_pass fbe_shader_path fbe_shader_retain "
     "fbe_shader_stamp fbe_texture_alpha fbe_texture_count fbe_texture_filter fbe_texture_format "
@@ -521,6 +522,12 @@ TEST_CASE("a GPU lost for a test asks nothing of the driver, and each call refus
             .misuse = [&] { return fbe_render_camera(camera, 2.0F); },
         },
         {
+            .name = "fbe_render_prepare",
+            .does = lost_t::NOTHING,
+            .call = [&] { return fbe_render_prepare(camera); },
+            .misuse = [] { return fbe_render_prepare(0); },
+        },
+        {
             .name = "fbe_render_world",
             .does = lost_t::NOTHING,
             .call = [&] { return fbe_render_world(world, 1.0F); },
@@ -656,9 +663,9 @@ TEST_CASE("a GPU lost for a test asks nothing of the driver, and each call refus
             CHECK(rowed.contains(name) != quiet.contains(name));
         }
     }
-    CHECK(exports == 175);
-    CHECK(calls.size() == 52);
-    CHECK(rowed.size() == 48);
+    CHECK(exports == 177);
+    CHECK(calls.size() == 53);
+    CHECK(rowed.size() == 49);
     CHECK(rowed.size() + quiet.size() == exports);
 
     // Each misuse is refused, saying why, on a whole GPU, and the same way on a lost one.

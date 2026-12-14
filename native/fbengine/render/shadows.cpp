@@ -848,7 +848,7 @@ bool draw_shadows(const scene::camera_t& camera, std::span<const scene::view_t> 
     for (std::size_t i = 0; i < casters.size(); ++i) {
         faded[i] = casters[i].fades && scene::entity_fade(casters[i].entity, camera.entity) <= 0.0F;
     }
-    auto pass = std::make_shared<recorded_pass_t>();
+    const auto pass = std::make_shared<recorded_pass_t>();
     pass->format = VK_FORMAT_R32_SFLOAT;
     pass->samples = VK_SAMPLE_COUNT_1_BIT;
     pass->shadows = true;
@@ -991,6 +991,10 @@ bool draw_shadows(const scene::camera_t& camera, std::span<const scene::view_t> 
     const gpu::resource_t into = gpu::texture_resource(atlas);
     if (into == gpu::no_resource) {
         return false;
+    }
+    start_pipelines(*pass);
+    if (preparing()) {
+        return true;
     }
     frame.atlas = atlas;
     return gpu::add_pass({

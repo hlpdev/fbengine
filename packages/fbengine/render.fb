@@ -9,6 +9,7 @@ Import "./c/fbe_scene"
 Import "./camera"
 Import "./entity"
 Import "./geometry"
+Import "./jobs"
 Import "./material"
 Import "./transform"
 Import "./window"
@@ -93,6 +94,19 @@ Extend Camera
     @MainThread @PanicsAtCaller
     Public Method Render(tween: Float = 1)
         If !fbe_render_camera(Live("Render"), tween) Then Failed("Render")
+    End Method
+
+    /// Prepares the camera, as a game does under a loading screen, so nothing it could draw waits
+    /// the first time it's drawn: the pipelines it draws with are made on workers, and what it
+    /// draws is sent to the GPU, taking everything of its World, out of its view, hidden, faded
+    /// out, or at any level of detail; shadows are those of the lights that cast now. It draws
+    /// nothing, and finishes once all it started is made. A draw before then waits for what it's
+    /// drawn with, as a frame's first draw of something new does, whose pipelines Render starts on
+    /// workers too. It panics as Render does; while the GPU's lost it finishes at once.
+    @MainThread
+    Public Async Method Prepare()
+        If !fbe_render_prepare(Live("Prepare")) Then Failed("Prepare")
+        Await Jobs.Finished(fbe_render_prepared())
     End Method
 
     /// What the camera draws, `tween` of the way from its World's last capture to now, seen from

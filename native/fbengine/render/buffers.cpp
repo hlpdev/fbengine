@@ -111,11 +111,16 @@ void stop_buffers() {
     kept_instances().clear();
 }
 
-/// Bytes into a buffer, made anew unless it's their size: false, with fbe_error's why, if it can't.
+/// Bytes into a buffer, kept from frame to frame: made anew only when they don't fit, then at
+/// twice what it held, so a geometry that grows a little at a time isn't given a buffer at each
+/// edit, and one that shrinks keeps its own. False, with fbe_error's why, if it can't be.
 bool send(gpu::buffer_t& buffer, std::span<const std::byte> bytes, VkBufferUsageFlags usage) {
-    if (buffer.buffer == VK_NULL_HANDLE || buffer.size != bytes.size()) {
+    if (buffer.buffer == VK_NULL_HANDLE || buffer.size < bytes.size()) {
+        const VkDeviceSize size = buffer.buffer == VK_NULL_HANDLE
+                                      ? bytes.size()
+                                      : std::max<VkDeviceSize>(bytes.size(), buffer.size * 2);
         gpu::free_buffer(buffer);
-        buffer = gpu::make_buffer(bytes.size(), usage);
+        buffer = gpu::make_buffer(size, usage);
         if (buffer.buffer == VK_NULL_HANDLE) {
             return false;
         }

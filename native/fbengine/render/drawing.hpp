@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -310,6 +311,10 @@ material_data_t material_data(std::uint32_t material, std::uint64_t target,
 /// Records a pass's draws.
 void record_pass(VkCommandBuffer commands, const recorded_pass_t& pass);
 
+/// Starts making the pipelines a pass draws with on workers, as it's added, so those new to the
+/// frame are made side by side while the frame goes on; recording it waits for any not yet made.
+void start_pipelines(const recorded_pass_t& pass);
+
 /// What a camera's main view's entities were last frame, and what goes to the next.
 struct motion_t {
     scene::mat4_t to_clip;
@@ -351,6 +356,10 @@ history_t* history_of(const scene::camera_t& camera, std::uint64_t target, VkExt
 std::uint32_t previous_of(motion_t& motion, const item_t& item, const scene::tweened_t& tweened,
                           bool& failed);
 void finish_motion(motion_t& motion, const scene::mat4_t& to_clip_now);
+
+/// A camera's prepass, as add_prepass adds it, not yet added.
+std::shared_ptr<recorded_pass_t> prepass_of(const view_batches_t& view,
+                                            const recorded_pass_t& scene_pass);
 
 /// Adds a camera's prepass, of its main view's opaque draws, as render/prepass.cpp has it, before
 /// its scene pass, sampling what `uses` says, as a cut-out's layers are: its target, or

@@ -1,6 +1,6 @@
-// Buffers on the GPU, written through staging buffers in the frame's uploads, freed after their
-// frame; and each frame in flight's ring of host-visible, coherent memory, given out a slice at a
-// time and started again as the frame begins.
+// Buffers on the GPU, written through the frame's ring in its uploads, freed after their frame;
+// and each frame in flight's ring of host-visible, coherent memory, given out a slice at a time and
+// started again as the frame begins, kept from frame to frame and doubled as a frame needs more.
 
 #include "gpu/buffer.hpp"
 
@@ -22,6 +22,13 @@ using fbe::gpu::flag;
 
 /// The least a ring holds, which it doubles from as a frame needs more.
 constexpr VkDeviceSize least_ring = VkDeviceSize{ 1 } << 20U;
+
+/// The most a write stages through the ring: one larger, as a big model's first, has a staging
+/// buffer of its own, so the ring that every frame keeps isn't grown to it.
+constexpr VkDeviceSize most_in_ring = VkDeviceSize{ 8 } << 20U;
+
+/// How many buffers have been made, on the GPU and the CPU's alike.
+std::uint64_t buffers_made_count = 0;
 
 /// What every buffer and ring can be read as.
 constexpr auto readable = flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) |
@@ -105,6 +112,7 @@ bool make_host_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool reading,
         made = {};
         return fbe::gpu::fail_vulkan("couldn't make a buffer the CPU reaches", result);
     }
+    ++buffers_made_count;
     made.size = size;
     made.usage = usage;
     mapped = static_cast<std::byte*>(found.pMappedData);
@@ -116,8 +124,8 @@ bool make_host_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool reading,
     return true;
 }
 
-/// How many staging buffers writes have made.
-std::uint64_t staging_made = 0;
+/// How many writes there have been.
+std::uint64_t writes = 0;
 
 } // namespace
 
@@ -153,6 +161,7 @@ buffer_t make_buffer(VkDeviceSize size, VkBufferUsageFlags usage) {
         fail_vulkan("couldn't make a buffer", result);
         return {};
     }
+    ++buffers_made_count;
     made.address = address_of(made.buffer);
     try {
         VkCommandBuffer commands = upload_commands();
@@ -192,28 +201,47 @@ bool write_buffer_regions(const buffer_t& buffer, std::span<const std::byte> byt
         return fail(std::format("{} bytes in {} regions is nothing to write", bytes.size(),
                                 regions.size()));
     }
-    buffer_t staging{};
-    std::byte* mapped = nullptr;
-    if (!make_host_buffer(bytes.size(), flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
-                          false, staging, mapped) ||
-        mapped == nullptr) {
-        return false;
+    VkBuffer from = VK_NULL_HANDLE;
+    VkDeviceSize from_offset = 0;
+    if (bytes.size() <= most_in_ring) {
+        const slice_t slice = frame_memory(bytes.size(), 4);
+        if (slice.data == nullptr) {
+            return false;
+        }
+        std::memcpy(slice.data, bytes.data(), bytes.size());
+        from = slice.buffer;
+        from_offset = slice.offset;
+    } else {
+        buffer_t staging{};
+        std::byte* mapped = nullptr;
+        if (!make_host_buffer(bytes.size(),
+                              flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT), false,
+                              staging, mapped) ||
+            mapped == nullptr) {
+            return false;
+        }
+        std::memcpy(mapped, bytes.data(), bytes.size());
+        try {
+            after_frame([staging] {
+                vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
+            });
+        } catch (...) {
+            // Out of memory, before any command that names it.
+            vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
+            throw;
+        }
+        from = staging.buffer;
     }
-    ++staging_made;
-    std::memcpy(mapped, bytes.data(), bytes.size());
-    try {
-        after_frame(
-            [staging] { vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory); });
-    } catch (...) {
-        // Out of memory, before any command that names it.
-        vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
-        throw;
-    }
+    ++writes;
     count_upload(bytes.size());
+    std::vector<VkBufferCopy> moved(regions.begin(), regions.end());
+    for (VkBufferCopy& region : moved) {
+        region.srcOffset += from_offset;
+    }
     VkCommandBuffer commands = upload_commands();
     buffer_barrier(commands, buffer.buffer, readers, 0, transfer, transfer_write);
-    vkCmdCopyBuffer(commands, staging.buffer, buffer.buffer,
-                    static_cast<std::uint32_t>(regions.size()), regions.data());
+    vkCmdCopyBuffer(commands, from, buffer.buffer, static_cast<std::uint32_t>(moved.size()),
+                    moved.data());
     buffer_barrier(commands, buffer.buffer, transfer, transfer_write, readers, reads);
     return true;
 }
@@ -230,8 +258,12 @@ bool write_buffer(const buffer_t& buffer, VkDeviceSize offset, std::span<const s
     return write_buffer_regions(buffer, bytes, regions);
 }
 
-std::uint64_t staging_buffers_made() {
-    return staging_made;
+std::uint64_t staging_writes() {
+    return writes;
+}
+
+std::uint64_t buffers_made() {
+    return buffers_made_count;
 }
 
 std::vector<std::byte> read_buffer(const buffer_t& buffer) {
@@ -284,31 +316,43 @@ slice_t frame_memory(VkDeviceSize size, VkDeviceSize alignment) {
     frame_t& frame = recording_frame();
     const VkDeviceSize start = (frame.ring_used + alignment - 1) & ~(alignment - 1);
     if (frame.ring.buffer == VK_NULL_HANDLE || start + size > frame.ring.size) {
-        // A ring that's too small goes once the GPU's done with the frame, as what the frame's
-        // given out of it so far is still read.
+        // Every frame in flight's ring grows with it, so the frames after don't each grow theirs
+        // as they first need to, mid-draw. A ring that's too small goes once the GPU's done with
+        // its frame, as what the frame's given out of it so far is still read.
         const VkDeviceSize grown = std::max({ least_ring, frame.ring.size * 2, size + alignment });
-        buffer_t ring{};
-        std::byte* mapped = nullptr;
-        if (!make_host_buffer(
-                grown,
-                readable | flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT),
-                false, ring, mapped)) {
-            return {};
-        }
-        if (frame.ring.buffer != VK_NULL_HANDLE) {
-            try {
-                after_frame([old = frame.ring] {
-                    vmaDestroyBuffer(device()->allocator, old.buffer, old.memory);
-                });
-            } catch (...) {
-                // Out of memory, so the frame keeps the ring it has.
-                vmaDestroyBuffer(device()->allocator, ring.buffer, ring.memory);
-                throw;
+        for (frame_t& each : device()->frames) {
+            if (&each != &frame && each.ring.size >= grown) {
+                continue;
             }
+            buffer_t ring{};
+            std::byte* mapped = nullptr;
+            if (!make_host_buffer(
+                    grown,
+                    readable | flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) |
+                        flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+                    false, ring, mapped)) {
+                return {};
+            }
+            if (each.ring.buffer != VK_NULL_HANDLE) {
+                try {
+                    auto free = [old = each.ring] {
+                        vmaDestroyBuffer(device()->allocator, old.buffer, old.memory);
+                    };
+                    if (&each == &frame) {
+                        after_frame(std::move(free));
+                    } else {
+                        each.garbage.emplace_back(std::move(free));
+                    }
+                } catch (...) {
+                    // Out of memory, so the frame keeps the ring it has.
+                    vmaDestroyBuffer(device()->allocator, ring.buffer, ring.memory);
+                    throw;
+                }
+            }
+            ring.address = address_of(ring.buffer);
+            each.ring = ring;
+            each.ring_data = mapped;
         }
-        ring.address = address_of(ring.buffer);
-        frame.ring = ring;
-        frame.ring_data = mapped;
         frame.ring_used = 0;
         return frame_memory(size, alignment);
     }

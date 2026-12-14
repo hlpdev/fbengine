@@ -21,18 +21,22 @@ buffer_t make_buffer(VkDeviceSize size, VkBufferUsageFlags usage);
 /// Frees a buffer once the GPU's done with the frame being recorded, and empties it.
 void free_buffer(buffer_t& buffer);
 
-/// Writes `bytes` into a buffer at `offset` through a staging buffer in the frame's uploads, so
-/// every draw of the frame reads them, those recorded before too; false, with fbe_error's why, if
-/// they're not in it.
+/// Writes `bytes` into a buffer at `offset` through the frame's ring in its uploads (or a staging
+/// buffer of their own, past 8 MB), so every draw of the frame reads them, those recorded before
+/// too; false, with fbe_error's why, if they're not in it.
 bool write_buffer(const buffer_t& buffer, VkDeviceSize offset, std::span<const std::byte> bytes);
 
 /// Writes `bytes` into a buffer as `regions` say, whose sources are offsets into `bytes` and whose
-/// destinations don't overlap, through one staging buffer and one barrier around them all.
+/// destinations don't overlap, staged as one and with one barrier around them all.
 bool write_buffer_regions(const buffer_t& buffer, std::span<const std::byte> bytes,
                           std::span<const VkBufferCopy> regions);
 
-/// How many staging buffers have been made for writes, for tests.
-std::uint64_t staging_buffers_made();
+/// How many writes there have been, for tests.
+std::uint64_t staging_writes();
+
+/// How many buffers have been made, the rings' and those writes stage through among them, for
+/// tests.
+std::uint64_t buffers_made();
 
 /// A buffer's bytes, read back after what the frame's recorded so far; empty, with fbe_error's
 /// why, if they can't be.

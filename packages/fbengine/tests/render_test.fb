@@ -1,9 +1,11 @@
 // What cameras draw, as the renderer extracts it, and the projection they draw with, with no GPU.
 
+Import std.concurrent
 Import std.core
 Import std.math
 Import std.test
 Import std.os
+Import std.time
 Import fbengine
 
 Function Fresh(): World
@@ -168,6 +170,47 @@ Function RenderWorldDrawsEveryCameraIntoItsTarget() Throws GraphicsError
     Expect(pixels[(1 * 32 + 1) * 4 + 1] == 255)
     camera.SetRenderTarget(Null)
     Expect(camera.RenderTarget() == Null)
+End Function
+
+Global prepared = False
+
+Async Function PrepareAndSay(camera: Camera)
+    Await camera.Prepare()
+    prepared = True
+End Function
+
+@Test
+Function APreparedCameraFinishesOnceWhatItCouldDrawIsMade() Throws GraphicsError
+    If NoGpu() Then Skip("no GPU here")
+    Window.SetHeadless(True)
+    Local world = Fresh()
+    Defer world.Free()
+    Local target = Try Texture.Target(32, 32, TextureFormat.RGBA8, 1, True)
+    Local camera = Camera()
+    camera.SetRenderTarget(target)
+    camera.SetClearColor(Color(0, 0, 1))
+    world.SetAmbientLight(Color(0, 0, 0))
+    Local green = Material()
+    green.SetShading(Shading.UNLIT)
+    green.SetColor(Color(0, 1, 0))
+    // Behind the camera, and hidden: nothing it draws, but all it could.
+    Local cube = Mesh(Geometry.Cube())
+    cube.SetMaterial(green)
+    cube.SetPosition(Vec3(0, 0, 6))
+    cube.Hide()
+    prepared = False
+    PrepareAndSay(camera)
+    Local since = Instant.Now()
+    While !prepared && (Instant.Now() - since) < 60.Seconds
+        Flip()
+        Sleep(1.Milliseconds)
+    End While
+    Expect(prepared)
+    cube.Show()
+    cube.SetPosition(Vec3(0, 0, -6))
+    camera.Render()
+    Local pixels = target.ReadPixels()
+    Expect(pixels[(16 * 32 + 16) * 4 + 1] == 255 && Blue(pixels, 16, 16) == 0)
 End Function
 
 @Test

@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <SDL3/SDL.h>
 #include <string>
@@ -87,14 +88,35 @@ std::unordered_map<fbe::gpu::pipeline_desc_t, VkPipeline, hash_t>& pipelines() {
     return made;
 }
 
+/// A pipeline a worker's making, and what came of it, which the main thread takes once it's done.
+struct making_t {
+    fbe::job_t job = 0;
+    VkPipeline made = VK_NULL_HANDLE;
+    VkResult result = VK_SUCCESS;
+};
+
+/// The pipelines workers are making, or have made and no one's asked for yet: the main thread's.
+std::unordered_map<fbe::gpu::pipeline_desc_t, std::shared_ptr<making_t>, hash_t>& making() {
+    static std::unordered_map<fbe::gpu::pipeline_desc_t, std::shared_ptr<making_t>, hash_t> made;
+    return made;
+}
+
 VkPipelineCache cache = VK_NULL_HANDLE;
-/// Held by a look from asking the cache's data's size to taking it, and by a pipeline made into the
-/// cache: one made between makes the size wrong, and MoltenVK then writes none, and says so.
+/// Held by a look, one at a time, from asking the cache's data's size to taking it: a pipeline made
+/// into the cache between makes the size wrong, and MoltenVK then writes none, and says so. While
+/// one's held, `looking_now`, a pipeline made on any thread goes beside the cache; and a look waits
+/// for those being made into it, which `making_into` counts, each counted before it looks at
+/// `looking_now`, so either it sees the look or the look sees it. (Not a shared_mutex: MinGW's
+/// asserts in try_lock_shared on winpthreads.)
 std::mutex cache_lock;
+std::atomic<bool> looking_now = false;
+std::atomic<std::int32_t> making_into = 0;
 /// The cache a pipeline is made into while a look holds the cache, so it never waits for one, which
-/// the next save merges into the cache; VK_NULL_HANDLE for none. And how many were made into it.
+/// the next save merges into the cache; VK_NULL_HANDLE for none. And how many were made into it,
+/// and what's held while one is, or it's merged.
 VkPipelineCache beside = VK_NULL_HANDLE;
 std::atomic<std::int32_t> made_beside = 0;
+std::mutex beside_lock;
 std::string cache_path;
 bool cache_path_set = false;
 /// How many pipelines have been made since the GPU started, which forgetting a shader's doesn't
@@ -297,22 +319,17 @@ VkPipelineColorBlendAttachmentState blend_state(fbe::gpu::blend_t blend) {
     return state;
 }
 
-VkPipeline make_pipeline(const fbe::gpu::device_t& gpu, const fbe::gpu::pipeline_desc_t& desc) {
-    if (!refused_name.empty() && desc.shader->name == refused_name &&
-        (refused_samples == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM ||
-         desc.samples == refused_samples)) {
-        ++refused_count;
-        fbe::fail(std::format("couldn't make a pipeline of {}", desc.shader->name));
-        return VK_NULL_HANDLE;
-    }
-    VkPipelineLayout pipeline_layout = fbe::gpu::pipeline_layout();
-    if (pipeline_layout == VK_NULL_HANDLE) {
-        return VK_NULL_HANDLE;
-    }
-    VkShaderModule module = module_of(gpu, *desc.shader);
-    if (module == VK_NULL_HANDLE) {
-        return VK_NULL_HANDLE;
-    }
+/// Whether refuse_pipelines_of has a pipeline refused.
+bool refused(const fbe::gpu::pipeline_desc_t& desc) {
+    return !refused_name.empty() && desc.shader->name == refused_name &&
+           (refused_samples == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM ||
+            desc.samples == refused_samples);
+}
+
+/// Makes a pipeline of a module, on any thread: into the cache, or, while a look holds the cache,
+/// into the one beside it.
+VkResult create_pipeline(VkDevice device, VkPipelineLayout pipeline_layout, VkShaderModule module,
+                         const fbe::gpu::pipeline_desc_t& desc, VkPipeline& made) {
     const std::string vertex(desc.vertex);
     const std::string fragment(desc.fragment);
     std::array<VkSpecializationMapEntry, 16> entries{};
@@ -410,29 +427,74 @@ VkPipeline make_pipeline(const fbe::gpu::device_t& gpu, const fbe::gpu::pipeline
         .pDynamicState = &dynamic,
         .layout = pipeline_layout,
     };
-    VkPipeline made = VK_NULL_HANDLE;
-    ++fbe::gpu::reached().pipelines;
-    const std::unique_lock held(cache_lock, std::try_to_lock);
-    VkPipelineCache into = cache;
-    if (!held.owns_lock() && cache != VK_NULL_HANDLE) {
-        const VkPipelineCacheCreateInfo empty{
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
-        };
-        // One the driver won't make is none: the pipeline is made without a cache.
-        if (beside == VK_NULL_HANDLE &&
-            vkCreatePipelineCache(gpu.device, &empty, nullptr, &beside) != VK_SUCCESS) {
-            beside = VK_NULL_HANDLE;
-        }
-        into = beside;
-        ++made_beside;
+    ++making_into;
+    if (!looking_now || cache == VK_NULL_HANDLE) {
+        const VkResult result = vkCreateGraphicsPipelines(device, cache, 1, &info, nullptr, &made);
+        --making_into;
+        return result;
     }
-    const VkResult result = vkCreateGraphicsPipelines(gpu.device, into, 1, &info, nullptr, &made);
+    --making_into;
+    const std::scoped_lock held_beside(beside_lock);
+    const VkPipelineCacheCreateInfo empty{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+    };
+    // One the driver won't make is none: the pipeline is made without a cache.
+    if (beside == VK_NULL_HANDLE &&
+        vkCreatePipelineCache(device, &empty, nullptr, &beside) != VK_SUCCESS) {
+        beside = VK_NULL_HANDLE;
+    }
+    ++made_beside;
+    return vkCreateGraphicsPipelines(device, beside, 1, &info, nullptr, &made);
+}
+
+/// What a pipeline's made of, made on the main thread: false, with fbe_error's why, if it can't be,
+/// as refuse_pipelines_of has it.
+bool parts_of(const fbe::gpu::device_t& gpu, const fbe::gpu::pipeline_desc_t& desc,
+              VkPipelineLayout& pipeline_layout, VkShaderModule& module) {
+    if (refused(desc)) {
+        ++refused_count;
+        return fbe::fail(std::format("couldn't make a pipeline of {}", desc.shader->name));
+    }
+    pipeline_layout = fbe::gpu::pipeline_layout();
+    if (pipeline_layout == VK_NULL_HANDLE) {
+        return false;
+    }
+    module = module_of(gpu, *desc.shader);
+    return module != VK_NULL_HANDLE;
+}
+
+VkPipeline make_pipeline(const fbe::gpu::device_t& gpu, const fbe::gpu::pipeline_desc_t& desc) {
+    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (!parts_of(gpu, desc, pipeline_layout, module)) {
+        return VK_NULL_HANDLE;
+    }
+    ++fbe::gpu::reached().pipelines;
+    VkPipeline made = VK_NULL_HANDLE;
+    const VkResult result = create_pipeline(gpu.device, pipeline_layout, module, desc, made);
     if (result != VK_SUCCESS) {
         fbe::gpu::fail_vulkan(std::format("couldn't make a pipeline of {}", desc.shader->name),
                               result);
         return VK_NULL_HANDLE;
     }
     return made;
+}
+
+/// Takes a pipeline a worker's making in among those made, waiting for it if it's not done yet:
+/// VK_NULL_HANDLE, with fbe_error's why, if it couldn't be made.
+VkPipeline take_made(fbe::gpu::pipeline_desc_t desc) {
+    const auto found = making().find(desc);
+    const std::shared_ptr<making_t> job = found->second;
+    making().erase(found);
+    fbe::jobs().wait(job->job);
+    if (job->result != VK_SUCCESS) {
+        fbe::gpu::fail_vulkan(std::format("couldn't make a pipeline of {}", desc.shader->name),
+                              job->result);
+        return VK_NULL_HANDLE;
+    }
+    pipelines().emplace(desc, job->made);
+    ++made_count;
+    return job->made;
 }
 
 } // namespace
@@ -479,6 +541,9 @@ VkPipeline pipeline(const pipeline_desc_t& desc) {
     if (found != pipelines().end()) {
         return found->second;
     }
+    if (making().contains(desc)) {
+        return take_made(desc);
+    }
     const device_t* gpu = device();
     if (gpu == nullptr) {
         fail("the GPU hasn't started");
@@ -492,10 +557,72 @@ VkPipeline pipeline(const pipeline_desc_t& desc) {
     return made;
 }
 
+bool start_pipeline(const pipeline_desc_t& desc) {
+    if (pipelines().contains(desc) || making().contains(desc)) {
+        return true;
+    }
+    const device_t* gpu = device();
+    if (gpu == nullptr) {
+        return fail("the GPU hasn't started");
+    }
+    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    VkShaderModule module = VK_NULL_HANDLE;
+    // One refused is refused as it's asked for.
+    if (refused(desc) || !parts_of(*gpu, desc, pipeline_layout, module)) {
+        return false;
+    }
+    ++reached().pipelines;
+    auto job = std::make_shared<making_t>();
+    // The shader outlives it: forgetting a shader's pipelines, and stopping, wait for it first.
+    job->job = jobs().run([device = gpu->device, pipeline_layout, module, desc, job] {
+        job->result = create_pipeline(device, pipeline_layout, module, desc, job->made);
+    });
+    making().emplace(desc, std::move(job));
+    return true;
+}
+
+void after_pipelines_made(work_t work) {
+    std::vector<job_t> after;
+    after.reserve(making().size());
+    for (const auto& [desc, job] : making()) {
+        if (!jobs().finished(job->job)) {
+            after.push_back(job->job);
+        }
+    }
+    jobs().run(std::move(work), after);
+}
+
+std::size_t pipelines_making() {
+    return making().size();
+}
+
+void take_pipelines_made() {
+    std::vector<pipeline_desc_t> done;
+    for (const auto& [desc, job] : making()) {
+        if (jobs().finished(job->job)) {
+            done.push_back(desc);
+        }
+    }
+    for (const pipeline_desc_t& desc : done) {
+        // One that couldn't be made is made again as it's asked for, which says why.
+        static_cast<void>(take_made(desc));
+    }
+}
+
 void forget_pipelines_of(const shader_t* shader) {
     const device_t* gpu = device();
     if (gpu == nullptr) {
         return;
+    }
+    // Those being made of it first, as they're made of its module.
+    std::vector<pipeline_desc_t> its;
+    for (const auto& [desc, job] : making()) {
+        if (desc.shader == shader) {
+            its.push_back(desc);
+        }
+    }
+    for (const pipeline_desc_t& desc : its) {
+        static_cast<void>(take_made(desc));
     }
     std::erase_if(pipelines(), [gpu, shader](const auto& made) {
         if (made.first.shader != shader) {
@@ -542,23 +669,35 @@ namespace {
 /// thread's.
 std::vector<std::byte> cache_data(VkDevice device, VkPipelineCache from) {
     const std::scoped_lock held(cache_lock);
+    looking_now = true;
+    while (making_into > 0) {
+        std::this_thread::yield();
+    }
     std::size_t size = 0;
-    if (vkGetPipelineCacheData(device, from, &size, nullptr) != VK_SUCCESS) {
-        return {};
+    std::vector<std::byte> data;
+    try {
+        if (vkGetPipelineCacheData(device, from, &size, nullptr) == VK_SUCCESS) {
+            if (between_size_and_data) {
+                between_size_and_data();
+            }
+            data.resize(size);
+            if (vkGetPipelineCacheData(device, from, &size, data.data()) == VK_SUCCESS) {
+                data.resize(size);
+            } else {
+                data.clear();
+            }
+        }
+    } catch (...) {
+        looking_now = false;
+        throw;
     }
-    if (between_size_and_data) {
-        between_size_and_data();
-    }
-    std::vector<std::byte> data(size);
-    if (vkGetPipelineCacheData(device, from, &size, data.data()) != VK_SUCCESS) {
-        return {};
-    }
-    data.resize(size);
+    looking_now = false;
     return data;
 }
 
 /// Merges the pipelines made beside the cache into it, as no look runs.
 void merge_beside(VkDevice device) {
+    const std::scoped_lock held(beside_lock);
     if (beside == VK_NULL_HANDLE) {
         return;
     }
@@ -579,6 +718,8 @@ std::vector<std::byte> pipeline_cache_data() {
 }
 
 void save_pipeline_cache(bool now) {
+    // What workers have made is counted as made, so the cache's looked at for it.
+    take_pipelines_made();
     // One look at a time: a Flip leaves one still running be, and stopping waits for it.
     if (looking != 0) {
         if (!now && !jobs().finished(looking)) {
@@ -673,6 +814,10 @@ void set_pipeline_cache_interval(double seconds) {
 
 void stop_pipelines() {
     const device_t* gpu = device();
+    // Those being made first, which stopping can't leave to make into what's gone.
+    while (!making().empty()) {
+        static_cast<void>(take_made(making().begin()->first));
+    }
     save_pipeline_cache(true);
     for (const auto& [desc, made] : pipelines()) {
         vkDestroyPipeline(gpu->device, made, nullptr);

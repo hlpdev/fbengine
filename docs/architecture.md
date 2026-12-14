@@ -201,6 +201,15 @@ good modern engine on its own. Every structural choice is checked against both.
   hold none of the device's memory, wait for the next frame submitted without beginning it
   (gpu::after_next_frame), so a shader freed and made again before then has its pipelines still,
   and what's freed after it doesn't wait with it; they go too when room's wanted.
+  A pass of the scene starts making the pipelines it draws with on workers as it's added
+  (gpu::start_pipeline), so a frame's new ones are made side by side while the frame goes on, and
+  recording waits only for those not done yet; a game prepares a camera under a loading screen
+  (fbe_render_prepare, Camera.Prepare), which does the same for everything of its World the camera
+  could draw, wherever it is and shown or not, and sends it to the GPU, drawing nothing. Writes
+  stage through the frame's ring, whose every frame in flight grows together, doubled, as one
+  frame first needs more; a geometry's buffers keep their size, made again only for more, at
+  twice what they held. So a frame's draws make no buffer once what they draw has been drawn, or
+  prepared.
   The window's images and the screen are sRGB, so drawing is in linear light. A camera can draw in
   stored values instead, off by default: textures read as stored, lit and blended as stored, into
   a UNORM target, with no tonemap, and an HDR camera refuses it. DirectX 7 blended stored values,

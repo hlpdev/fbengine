@@ -170,7 +170,10 @@ std::vector<item_t> extract(const camera_t& camera, const scene::view_t& view,
     float half_width = 0.0F;
     float half_height = 0.0F;
     scene::half_extents(camera, view, half_width, half_height);
-    const bool occludes = camera.occlusion && fill_occlusion(camera, view, tweened, frustum);
+    // A camera prepared takes all it could draw: nothing's out of view, hidden, or faded out.
+    const bool whole = preparing();
+    const bool occludes =
+        !whole && camera.occlusion && fill_occlusion(camera, view, tweened, frustum);
     // What's in another material order doesn't meet depth, so nothing's in front of it.
     const auto meets_depth = [&s](std::uint32_t material) {
         return material == none || s.materials[material].order == 0;
@@ -179,7 +182,17 @@ std::vector<item_t> extract(const camera_t& camera, const scene::view_t& view,
     items.reserve(s.meshes.size() + s.sprites.size() + s.particles.size() + s.planes.size() +
                   s.terrains.size() + s.instances.size());
     const auto seen = [&](std::uint32_t entity, float& fade) {
-        if (s.entities.world[entity] != world || !scene::showing(entity)) {
+        if (s.entities.world[entity] != world) {
+            return false;
+        }
+        if (whole) {
+            fade = std::fmax(scene::entity_fade(entity, camera.entity), 0.0F);
+            if (fade <= 0.0F) {
+                fade = 1.0F;
+            }
+            return true;
+        }
+        if (!scene::showing(entity)) {
             return false;
         }
         fade = scene::entity_fade(entity, camera.entity);
@@ -187,7 +200,8 @@ std::vector<item_t> extract(const camera_t& camera, const scene::view_t& view,
     };
     for (const scene::mesh_t& mesh : s.meshes) {
         float fade = 1.0F;
-        if (mesh.geometry == none || !seen(mesh.entity, fade) || mesh.tint[3] * fade <= 0.0F) {
+        if (mesh.geometry == none || !seen(mesh.entity, fade) ||
+            (!whole && mesh.tint[3] * fade <= 0.0F)) {
             continue;
         }
         const mat4_t matrix = tweened.pose(mesh.entity).matrix;
@@ -210,29 +224,36 @@ std::vector<item_t> extract(const camera_t& camera, const scene::view_t& view,
             const vec3_t grown(reach, reach, reach);
             corners = corners_of(mat4_t(), joints_min - grown, joints_max + grown);
         }
-        if (!scene::in_frustum(frustum, corners.data(), corners.size())) {
+        if (!whole && !scene::in_frustum(frustum, corners.data(), corners.size())) {
             continue;
         }
         const bool behind = occludes && occluded(corners.data(), corners.size());
-        // What its size in the view has it draw, of its levels of detail.
-        const std::uint32_t drawn = mesh_lod(mesh, matrix, tweened, camera, view);
-        if (drawn == none) {
-            continue;
-        }
-        const std::vector<scene::surface_t>& surfaces = s.geometries[drawn].surfaces;
-        for (std::size_t surface = 0; surface < surfaces.size(); ++surface) {
-            if (surfaces[surface].indices.empty()) {
-                continue;
+        const auto take = [&](std::uint32_t drawn) {
+            const std::vector<scene::surface_t>& surfaces = s.geometries[drawn].surfaces;
+            for (std::size_t surface = 0; surface < surfaces.size(); ++surface) {
+                if (surfaces[surface].indices.empty()) {
+                    continue;
+                }
+                const std::uint32_t material =
+                    scene::mesh_material(mesh, surface, surfaces[surface].material);
+                if (behind && meets_depth(material)) {
+                    continue;
+                }
+                item_t item = item_of(mesh.entity, material, matrix, mesh.tint, fade, frustum);
+                item.draw.geometry = s.geometry_slots.handle(drawn);
+                item.draw.surface = static_cast<std::int32_t>(surface);
+                items.push_back(item);
             }
-            const std::uint32_t material =
-                scene::mesh_material(mesh, surface, surfaces[surface].material);
-            if (behind && meets_depth(material)) {
-                continue;
+        };
+        // What its size in the view has it draw, of its levels of detail; or, prepared, each.
+        if (whole) {
+            take(mesh.geometry);
+            for (const scene::lod_t& lod : geometry.lods) {
+                take(lod.geometry);
             }
-            item_t item = item_of(mesh.entity, material, matrix, mesh.tint, fade, frustum);
-            item.draw.geometry = s.geometry_slots.handle(drawn);
-            item.draw.surface = static_cast<std::int32_t>(surface);
-            items.push_back(item);
+        } else if (const std::uint32_t drawn = mesh_lod(mesh, matrix, tweened, camera, view);
+                   drawn != none) {
+            take(drawn);
         }
     }
     const vec3_t eye_x = view.rotation * vec3_t(1.0F, 0.0F, 0.0F);
@@ -240,7 +261,7 @@ std::vector<item_t> extract(const camera_t& camera, const scene::view_t& view,
     const vec3_t eye_z = view.rotation * vec3_t(0.0F, 0.0F, 1.0F);
     for (const scene::sprite_t& sprite : s.sprites) {
         float fade = 1.0F;
-        if (!seen(sprite.entity, fade) || sprite.tint[3] * fade <= 0.0F) {
+        if (!seen(sprite.entity, fade) || (!whole && sprite.tint[3] * fade <= 0.0F)) {
             continue;
         }
         // Where it is between the steps, turned to the camera as it is then.
@@ -248,7 +269,7 @@ std::vector<item_t> extract(const camera_t& camera, const scene::view_t& view,
         vec3_t min;
         vec3_t max;
         scene::sprite_bounds(sprite.entity, own, min, max);
-        if (!scene::box_in_frustum(frustum, min, max)) {
+        if (!whole && !scene::box_in_frustum(frustum, min, max)) {
             continue;
         }
         if (occludes && meets_depth(sprite.material)) {

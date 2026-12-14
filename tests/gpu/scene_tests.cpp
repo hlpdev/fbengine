@@ -6909,9 +6909,95 @@ TEST_CASE("particles that held off go as one staging write", "[gpu][scene]") {
     const std::int32_t alive = fbe_particles_alive(emitter);
     CHECK(alive > 8);
     CHECK(alive < 248);
-    const std::uint64_t before = fbe::gpu::staging_buffers_made();
+    const std::uint64_t before = fbe::gpu::staging_writes();
     (void)scene.drawn();
-    CHECK(fbe::gpu::staging_buffers_made() - before == 1);
+    CHECK(fbe::gpu::staging_writes() - before == 1);
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
+TEST_CASE("a geometry edited from frame to frame is drawn from the buffers it has",
+          "[gpu][scene]") {
+    const scene_t scene;
+    const std::uint64_t mesh = wall(scene.world, -3.0F, 10.0F, unlit(1.0F, 1.0F, 1.0F));
+    const std::uint64_t geometry = fbe_mesh_geometry(mesh);
+    // Its vertices twice over, and both quads: what the buffers grow to.
+    std::array<fbe_vertex_t, 4> vertices{};
+    require(fbe_surface_vertices(geometry, 0, 0, vertices.data(), 4));
+    require(fbe_surface_add_vertices(geometry, 0, vertices.data(), 4) == 4);
+    const std::array<std::uint32_t, 6> second{ 4, 5, 6, 4, 6, 7 };
+    require(fbe_surface_add_triangles(geometry, 0, second.data(), 6) == 2);
+    // Each frame in flight's ring, at what a frame of this needs.
+    for (int frame = 0; frame < 4; ++frame) {
+        (void)scene.drawn();
+    }
+    const std::uint64_t before = fbe::gpu::buffers_made();
+    // Fewer indices, and its vertices written again: the lower right half, red.
+    require(fbe_surface_clear(geometry, 0, false));
+    const std::array<std::uint32_t, 3> half{ 0, 1, 2 };
+    require(fbe_surface_add_triangles(geometry, 0, half.data(), 3) == 0);
+    for (fbe_vertex_t& vertex : vertices) {
+        vertex.color = { .r = 1.0F, .g = 0.0F, .b = 0.0F, .a = 1.0F };
+    }
+    require(fbe_surface_set_vertices(geometry, 0, 0, vertices.data(), 4));
+    require(fbe_material_set_vertex_colors(fbe_mesh_material(mesh), true));
+    (void)scene.drawn();
+    const fbe::golden::frame_t frame = scene.drawn();
+    CHECK(fbe::gpu::buffers_made() - before == 0);
+    CHECK(near(pixel(frame, 96, 96), { 255, 0, 0 }));
+    CHECK(near(pixel(frame, 32, 32), { 0, 0, 0 }));
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
+TEST_CASE("a frame's new pipelines are made on workers while it goes on", "[gpu][scene]") {
+    const scene_t scene;
+    wall(scene.world, -3.0F, 10.0F, unlit(0.0F, 1.0F, 0.0F));
+    require(fbe_render_world(scene.world, 1.0F));
+    // Started as the camera's pass was added, and taken as it's recorded at the Flip.
+    CHECK(fbe::gpu::pipelines_making() > 0);
+    fbe_frame_flip(false);
+    CHECK(fbe::gpu::pipelines_making() == 0);
+    CHECK(near(middle(scene.drawn()), { 0, 255, 0 }));
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
+TEST_CASE("a camera prepared draws what it couldn't see with nothing more made", "[gpu][scene]") {
+    const scene_t scene;
+    // Behind the camera, and hidden: out of what a frame draws.
+    const std::uint64_t behind = wall(scene.world, 3.0F, 10.0F, unlit(0.0F, 0.0F, 1.0F));
+    const std::uint64_t hidden = wall(scene.world, -2.0F, 1.0F, unlit(1.0F, 0.0F, 0.0F));
+    require(fbe_material_set_blend(fbe_mesh_material(hidden), FBE_BLEND_ADD));
+    require(fbe_entity_set_hidden(hidden, true));
+    // What any frame makes, made.
+    for (int frame = 0; frame < 4; ++frame) {
+        (void)scene.drawn();
+    }
+    require(fbe_render_prepare(scene.camera));
+    const std::uint64_t ticket = fbe_render_prepared();
+    require(ticket != 0);
+    bool handed = false;
+    for (int waited = 0; waited < 60'000 && !handed; ++waited) {
+        fbe_jobs_hand_over();
+        for (std::int32_t i = 0; i < fbe_jobs_finished_count(); ++i) {
+            handed = handed || fbe_jobs_finished_at(i) == ticket;
+        }
+        fbe_jobs_forget_finished();
+        if (!handed) {
+            SDL_Delay(1);
+        }
+    }
+    REQUIRE(handed);
+    fbe_frame_flip(false);
+    // Both in front of it, and shown: what they're drawn with is all there.
+    require(fbe_entity_set_hidden(hidden, false));
+    require(fbe_entity_set_position(behind, 0.0F, 0.0F, -3.0F, FBE_SPACE_WORLD));
+    require(fbe_entity_set_position(hidden, 0.0F, 0.0F, -2.0F, FBE_SPACE_WORLD));
+    const fbe::gpu::reached_t before = fbe::gpu::reached();
+    const std::uint64_t buffers = fbe::gpu::buffers_made();
+    const fbe::golden::frame_t frame = scene.drawn();
+    CHECK(fbe::gpu::reached().pipelines - before.pipelines == 0);
+    CHECK(fbe::gpu::buffers_made() - buffers == 0);
+    CHECK(near(middle(frame), { 255, 0, 255 }));
+    CHECK(near(pixel(frame, 4, 4), { 0, 0, 255 }));
     CHECK(fbe_gpu_validation_errors() == 0);
 }
 

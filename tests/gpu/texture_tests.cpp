@@ -1260,6 +1260,8 @@ std::uint64_t written(std::uint8_t value) {
 /// How many allocations there are once what's recorded is run and what waited to be freed is,
 /// what starting the GPU left too.
 std::uint32_t settled() {
+    // The frames' rings, which writes go through, are kept from the first.
+    REQUIRE(fbe::gpu::frame_memory(16, 16).data != nullptr);
     REQUIRE(fbe::gpu::finish_frame());
     (void)fbe::gpu::release_waiting();
     REQUIRE(fbe::gpu::waiting_frees() == 0);
@@ -1965,13 +1967,13 @@ TEST_CASE("an allocation with no room frees nothing, and the call it's in tries 
         fbe::gpu::free_buffer(buffer);
         return true;
     };
-    // Bare, as in a frame's own draws: with six allocations waiting, a buffer and what it was
-    // written through each, the next fails, and they wait still.
+    // Bare, as in a frame's own draws: with six allocations waiting, buffers written through the
+    // frame's ring, the next fails, and they wait still.
     int made = 0;
     while (made < 40 && made_and_freed()) {
         ++made;
     }
-    CHECK(made == 3);
+    CHECK(made == 6);
     CHECK(std::string_view(fbe_error()).contains("VkResult -2"));
     CHECK(fbe::gpu::waiting_frees() == 6);
     CHECK(fbe::gpu::allocations().count == base + 6);

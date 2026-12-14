@@ -140,6 +140,17 @@ FBE_API int32_t fbe_render_draw_lights(uint64_t camera, float target_width, floa
 // while the GPU's lost (fbe_gpu_lost). False, with fbe_error's why, lost or not, for a freed
 // camera, a tween outside 0 to 1, a GPU that can't start, or with no target and no window.
 FBE_API bool fbe_render_camera(uint64_t camera, float tween);
+
+// Prepares a camera, as a game does under a loading screen, so what it draws first doesn't wait:
+// starts making, on workers, the pipelines it could draw with, and sends to the GPU what it could
+// draw, as fbe_render_camera would from where it is, but taking everything of its World, out of its
+// view, hidden, faded out or at any level of detail. Shadows are those of the lights that cast now.
+// It draws nothing. A pipeline not made yet when it's first drawn is waited for, as
+// fbe_render_camera starts those a frame needs on workers too, and waits for them at the Flip.
+// True, and nothing, while the GPU's lost; false, with fbe_error's why, as fbe_render_camera.
+FBE_API bool fbe_render_prepare(uint64_t camera);
+// A ticket (fbe_jobs_finished_at) handed over once every pipeline being made now is made.
+FBE_API uint64_t fbe_render_prepared(void);
 // The most a side of the atlas shadows share can be, 256 to 8192, 4096 at first, up to what the
 // device goes to. It's as big as they need up to there, and let go of once they're gone.
 FBE_API bool fbe_render_set_shadow_atlas_limit(int32_t side);
