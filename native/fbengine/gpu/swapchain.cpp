@@ -561,6 +561,13 @@ bool gpu_window_opened(SDL_Window* opened, bool unless_headless) {
     return !on_screen() || gpu::start_with_window();
 }
 
+void gpu_window_resized() {
+    // A lost GPU's screen is made as it starts again.
+    if (gpu::device() != nullptr && !gpu::lost()) {
+        update_screen();
+    }
+}
+
 void gpu_window_closing() {
     gpu::close_screen();
     destroy_window();

@@ -36,7 +36,8 @@ typedef struct fbe_display_mode_t {
 FBE_API bool fbe_window_set_headless(bool headless);
 FBE_API bool fbe_window_headless(void);
 
-// Opens the window, or makes the open one this size and mode; false if it can't.
+// Opens the window, or makes the open one this size and mode, whose screen (fbe_gpu_screen) is then
+// made again for it at once, so what's drawn next is at the new size; false if it can't.
 FBE_API bool fbe_window_open(int32_t width, int32_t height, int32_t mode);
 // Closes the window, if there is one.
 FBE_API void fbe_window_close(void);

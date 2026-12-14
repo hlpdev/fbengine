@@ -183,6 +183,7 @@ FBE_API bool fbe_window_open(int32_t width, int32_t height, int32_t wanted) {
         return false;
     }
     current_mode = wanted;
+    fbe::gpu_window_resized();
     return true;
 }
 

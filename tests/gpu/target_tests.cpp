@@ -8,6 +8,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <core/engine.hpp>
 #include <cstdint>
 #include <fbengine.h>
 #include <gpu/graph.hpp>
@@ -15,6 +16,7 @@
 #include <gpu/vulkan.hpp>
 #include <memory>
 #include <optional>
+#include <SDL3/SDL.h>
 #include <string>
 #include <test_shaders.hpp>
 #include <texture/texture.hpp>
@@ -333,15 +335,26 @@ TEST_CASE("a window's screen is its size in pixels, and Flip shows it", "[gpu]")
     stop_gpu();
 }
 
-TEST_CASE("the screen follows the window's size, as of the last Flip", "[gpu]") {
-    open(160, 100);
+TEST_CASE("the screen is the window's new size as soon as it's made another", "[gpu]") {
+    open(320, 200);
     const std::uint64_t first = fbe_gpu_screen();
-    require(fbe_window_open(200, 120, FBE_WINDOW_WINDOWED));
-    fbe_frame_flip(false);
+    require(fbe_texture_clear(first, 0.0F, 0.0F, 1.0F, 1.0F));
+    REQUIRE(flipped().width == 320);
+    // Before any Flip: what's drawn next, and what reads the screen's size, are at the new one.
+    require(fbe_window_open(1280, 720, FBE_WINDOW_WINDOWED));
     const std::uint64_t second = fbe_gpu_screen();
     CHECK(second != first);
     CHECK(fbe_texture_width(first) == -1);
-    CHECK(fbe_texture_width(second) == fbe_window_pixel_width());
+    CHECK(fbe_texture_width(second) == 1280);
+    CHECK(fbe_texture_height(second) == 720);
+    require(fbe_texture_clear(second, 1.0F, 0.0F, 0.0F, 1.0F));
+    const fbe::golden::frame_t frame = flipped();
+    REQUIRE(frame.width == 1280);
+    REQUIRE(frame.height == 720);
+    REQUIRE(frame.rgba.size() == std::size_t{ 1280 } * 720 * 4);
+    CHECK(pixel(frame, 0, 360) == std::array<std::uint8_t, 4>{ 255, 0, 0, 255 });
+    CHECK(pixel(frame, 1279, 719) == std::array<std::uint8_t, 4>{ 255, 0, 0, 255 });
+    CHECK(fbe_gpu_screen() == second);
     stop_gpu();
 }
 
@@ -420,14 +433,15 @@ TEST_CASE("a 1920x1080 Flip, its screen scaled in, timed", "[gpu]") {
     stop_gpu();
 }
 
-// The window's resized after a Flip, and the frame's drawn into the screen there is, as of that
-// Flip: the next Flip shows that frame, fitted into the new size, and then makes a screen the new
-// size for the frame after.
+// The window's resized by the system after a Flip, as a player dragging its edge does, not by
+// Graphics, and the frame's drawn into the screen there is, as of that Flip: the next Flip shows
+// that frame, fitted into the new size, and then makes a screen the new size for the frame after.
 TEST_CASE("the frame drawn as the window resizes is the one Flip shows", "[gpu]") {
     open(160, 100);
     require(fbe_texture_clear(fbe_gpu_screen(), 1.0F, 0.0F, 0.0F, 1.0F));
     fbe_frame_flip(false);
-    require(fbe_window_open(200, 120, FBE_WINDOW_WINDOWED));
+    require(SDL_SetWindowSize(fbe::window(), 200, 120));
+    require(SDL_SyncWindow(fbe::window()));
     const std::uint64_t drawn_into = fbe_gpu_screen();
     CHECK(fbe_texture_width(drawn_into) == 160);
     require(fbe_texture_clear(drawn_into, 0.0F, 1.0F, 0.0F, 1.0F));

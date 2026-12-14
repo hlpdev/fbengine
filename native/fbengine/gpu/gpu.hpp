@@ -12,6 +12,11 @@ namespace fbe {
 /// with fbe_error's why, if that can't be done.
 bool gpu_window_opened(SDL_Window* opened, bool unless_headless);
 
+/// The window was made another size: the screen's made again for it at once, so what's drawn
+/// next, and what reads its size, are at the new one; the window's images follow at the next
+/// present, as they do whatever changed its size.
+void gpu_window_resized();
+
 /// The window is closing: its swapchain and surface go first.
 void gpu_window_closing();
 
