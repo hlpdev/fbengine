@@ -205,7 +205,13 @@ good modern engine on its own. Every structural choice is checked against both.
   (gpu::start_pipeline), so a frame's new ones are made side by side while the frame goes on, and
   recording waits only for those not done yet; a game prepares a camera under a loading screen
   (fbe_render_prepare, Camera.Prepare), which does the same for everything of its World the camera
-  could draw, wherever it is and shown or not, and sends it to the GPU, drawing nothing. Writes
+  could draw, wherever it is and shown or not, and its passes after its own (ambient occlusion,
+  the HDR image's resolve, bloom and tonemap, FXAA; a game's own passes are made as they're found),
+  and sends it to the GPU, drawing nothing; and prepares a 2D target (fbe_2d_prepare,
+  Canvas.Prepare), each blend's pipeline in stored values and not, at its format and samples, as
+  each pass's pipeline comes of one function that its pass and the prepare both ask. With the
+  pipeline log on (fbe_gpu_set_pipeline_log), each pipeline a frame compiles at its recording, or
+  waits for, is a line a game takes, naming it and how long the frame spent on it. Writes
   stage through the frame's ring, whose every frame in flight grows together, doubled, as one
   frame first needs more; a geometry's buffers keep their size, made again only for more, at
   twice what they held. So a frame's draws make no buffer once what they draw has been drawn, or

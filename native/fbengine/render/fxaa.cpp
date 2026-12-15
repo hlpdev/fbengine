@@ -25,16 +25,21 @@ struct fxaa_data_t {
 
 } // namespace
 
-bool add_fxaa(const scene::camera_t& camera, gpu::resource_t image, gpu::resource_t into,
-              VkExtent2D size, VkFormat format, VkSampleCountFlagBits samples, VkRect2D scissor) {
-    VkPipeline pipeline = gpu::pipeline({
+gpu::pipeline_desc_t fxaa_pipeline(const scene::camera_t& camera, VkFormat format,
+                                   VkSampleCountFlagBits samples) {
+    return {
         .shader = &shaders::fxaa,
         .color = format,
         .samples = samples,
         .blend = camera.clears_color ? gpu::blend_t::NONE : gpu::blend_t::PREMULTIPLIED,
         .constants = { camera.stored_values ? 1U : 0U },
         .constant_count = 1,
-    });
+    };
+}
+
+bool add_fxaa(const scene::camera_t& camera, gpu::resource_t image, gpu::resource_t into,
+              VkExtent2D size, VkFormat format, VkSampleCountFlagBits samples, VkRect2D scissor) {
+    VkPipeline pipeline = gpu::pipeline(fxaa_pipeline(camera, format, samples));
     if (pipeline == VK_NULL_HANDLE) {
         return false;
     }

@@ -84,11 +84,14 @@ constexpr std::string_view asks_nothing_names =
     "fbe_frame_set_limit fbe_frame_vsync fbe_gpu_anisotropy "
     "fbe_gpu_counters fbe_gpu_device fbe_gpu_device_kind fbe_gpu_device_lacks fbe_gpu_device_name "
     "fbe_gpu_disabled fbe_gpu_lod_bias fbe_gpu_lost fbe_gpu_max_anisotropy fbe_gpu_pipeline_cache "
-    "fbe_gpu_pipelines fbe_gpu_presented fbe_gpu_render_height fbe_gpu_render_samples "
+    "fbe_gpu_pipeline_log fbe_gpu_pipelines fbe_gpu_presented fbe_gpu_render_height "
+    "fbe_gpu_render_samples "
     "fbe_gpu_render_width fbe_gpu_scaling fbe_gpu_scaling_smooth fbe_gpu_screen_area "
-    "fbe_gpu_set_device fbe_gpu_set_disabled fbe_gpu_set_pipeline_cache fbe_gpu_set_scaling "
+    "fbe_gpu_set_device fbe_gpu_set_disabled fbe_gpu_set_pipeline_cache fbe_gpu_set_pipeline_log "
+    "fbe_gpu_set_scaling "
     "fbe_gpu_started fbe_gpu_stop fbe_gpu_stops fbe_gpu_swapchain_headless "
-    "fbe_gpu_swapchain_height fbe_gpu_swapchain_vsync fbe_gpu_swapchain_width fbe_gpu_validating "
+    "fbe_gpu_swapchain_height fbe_gpu_swapchain_vsync fbe_gpu_swapchain_width "
+    "fbe_gpu_take_pipeline_log fbe_gpu_validating "
     "fbe_gpu_validation_errors fbe_gpu_waiting_frees fbe_model_drop_images fbe_model_geometry "
     "fbe_model_image_levels fbe_model_image_name fbe_model_invalid fbe_model_material "
     "fbe_model_material_image fbe_model_material_name fbe_model_material_same fbe_model_scene "
@@ -425,6 +428,12 @@ TEST_CASE("a GPU lost for a test asks nothing of the driver, and each call refus
                 },
         },
         {
+            .name = "fbe_2d_prepare",
+            .does = lost_t::NOTHING,
+            .call = [&] { return fbe_2d_prepare(target); },
+            .misuse = [] { return fbe_2d_prepare(0xdead); },
+        },
+        {
             .name = "fbe_2d_clear",
             .does = lost_t::NOTHING,
             .call = [&] { return fbe_2d_clear(target, &ink); },
@@ -663,9 +672,9 @@ TEST_CASE("a GPU lost for a test asks nothing of the driver, and each call refus
             CHECK(rowed.contains(name) != quiet.contains(name));
         }
     }
-    CHECK(exports == 177);
-    CHECK(calls.size() == 53);
-    CHECK(rowed.size() == 49);
+    CHECK(exports == 181);
+    CHECK(calls.size() == 54);
+    CHECK(rowed.size() == 50);
     CHECK(rowed.size() + quiet.size() == exports);
 
     // Each misuse is refused, saying why, on a whole GPU, and the same way on a lost one.

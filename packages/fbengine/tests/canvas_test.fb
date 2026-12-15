@@ -1,12 +1,14 @@
 // 2D through the FB API, a Canvas drawing into a target and into the screen, in a headless window,
 // on the GPU ctest's tests use; a machine with no Vulkan sets FBENGINE_NO_GPU to 1 and skips them.
 
+Import std.concurrent
 Import std.core
 From std.image Import Image, Png
 Import std.io
 Import std.math
 Import std.os
 Import std.test
+Import std.time
 Import fbengine
 
 Function NoGpu(): Bool => Env.Get("FBENGINE_NO_GPU") == "1"
@@ -59,6 +61,45 @@ Function ACanvasDrawsIntoItsTarget() Throws GraphicsError
     Expect(image[3, 6] == Color32(0, 255, 0, 255))
     Expect(image[6, 1] == Color32(0, 0, 255, 255))
     Expect(image[4, 1] == Color32(0, 0, 0, 255))
+End Function
+
+Global canvasPrepared = False
+
+Async Function PrepareCanvasAndSay(canvas: Canvas)
+    Await canvas.Prepare()
+    canvasPrepared = True
+End Function
+
+// Prepared, as under a loading screen, its first draws with each blend, in stored values or not,
+// compile nothing, which the pipeline log, taken after them, says.
+@Test
+Function APreparedCanvasCompilesNothingAtItsFirstDraws() Throws GraphicsError
+    If NoGpu() Then Skip("no GPU here")
+    Window.SetHeadless(True)
+    Local target = Try Texture.Target(8, 8)
+    Local canvas = Canvas(target)
+    canvasPrepared = False
+    PrepareCanvasAndSay(canvas)
+    Local since = Instant.Now()
+    While !canvasPrepared && (Instant.Now() - since) < 60.Seconds
+        Flip()
+        Sleep(1.Milliseconds)
+    End While
+    Expect(canvasPrepared)
+    Expect(!Gpu.PipelineLog())
+    Gpu.SetPipelineLog(True)
+    Defer Gpu.SetPipelineLog(False)
+    Expect(Gpu.PipelineLog())
+    Gpu.TakePipelineLog()
+    For stored In [False, True]
+        canvas.SetStoredValues(stored)
+        For blend In [Blend2D.SOLID, Blend2D.ALPHA, Blend2D.ADD, Blend2D.MULTIPLY]
+            canvas.SetBlend(blend)
+            canvas.DrawRect(1, 1, 3, 2)
+        End For
+        Expect(target.ToImage().Width == 8)
+    End For
+    Expect(Gpu.TakePipelineLog() == "")
 End Function
 
 // Freed once its texture is, by Free or by the GPU's stop; the screen's never is.

@@ -67,6 +67,16 @@ typedef struct fbe_2d_sprite_t {
 // Positions are in pixels from the target's top left, a pixel covering from its whole coordinates
 // to the next.
 
+// Starts compiling, in the background, every pipeline 2D draws into `target` with, a texture
+// that's a target or 0 for the screen: one for each blend, in stored values and not, at the
+// target's format and samples. So the first draw of each into it, a HUD's first additive image
+// say, compiles nothing, which with the pipeline cache empty, as on a player's first run, can take
+// tens of milliseconds of a frame. Call it under a loading screen, as for fbe_render_prepare;
+// fbe_render_prepared's ticket says when these are done too. A screen made again at another
+// size keeps them, but one of other samples (fbe_gpu_set_render_samples) wants them again. False
+// if the target isn't a live target, or there's no screen.
+FBE_API bool fbe_2d_prepare(uint64_t target);
+
 // Fills the viewport with the pen's color, replacing what's there, whatever its blend.
 FBE_API bool fbe_2d_clear(uint64_t target, const fbe_2d_pen_t* pen);
 // A pixel.

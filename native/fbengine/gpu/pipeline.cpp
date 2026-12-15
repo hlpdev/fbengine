@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -482,10 +483,140 @@ VkPipeline make_pipeline(const fbe::gpu::device_t& gpu, const fbe::gpu::pipeline
 
 /// Takes a pipeline a worker's making in among those made, waiting for it if it's not done yet:
 /// VK_NULL_HANDLE, with fbe_error's why, if it couldn't be made.
+/// Whether pipelines made at a draw are logged, and the lines logged since they were last taken,
+/// and the text the last take gave.
+bool logging = false;
+std::string logged;
+std::string taken;
+
+/// A format's name, as Vulkan spells it without VK_FORMAT_; its number for one fbengine never
+/// draws into.
+std::string format_name(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_UNDEFINED:
+        return "none";
+    case VK_FORMAT_R8_UNORM:
+        return "R8_UNORM";
+    case VK_FORMAT_R8G8B8A8_UNORM:
+        return "R8G8B8A8_UNORM";
+    case VK_FORMAT_R8G8B8A8_SRGB:
+        return "R8G8B8A8_SRGB";
+    case VK_FORMAT_B8G8R8A8_UNORM:
+        return "B8G8R8A8_UNORM";
+    case VK_FORMAT_B8G8R8A8_SRGB:
+        return "B8G8R8A8_SRGB";
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+        return "A2B10G10R10_UNORM_PACK32";
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+        return "B10G11R11_UFLOAT_PACK32";
+    case VK_FORMAT_R16_SFLOAT:
+        return "R16_SFLOAT";
+    case VK_FORMAT_R16G16_SFLOAT:
+        return "R16G16_SFLOAT";
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+        return "R16G16B16A16_SFLOAT";
+    case VK_FORMAT_R32_SFLOAT:
+        return "R32_SFLOAT";
+    case VK_FORMAT_R32G32B32A32_SFLOAT:
+        return "R32G32B32A32_SFLOAT";
+    case VK_FORMAT_D16_UNORM:
+        return "D16_UNORM";
+    case VK_FORMAT_D32_SFLOAT:
+        return "D32_SFLOAT";
+    case VK_FORMAT_D24_UNORM_S8_UINT:
+        return "D24_UNORM_S8_UINT";
+    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+        return "D32_SFLOAT_S8_UINT";
+    default:
+        return std::format("format {}", static_cast<std::int32_t>(format));
+    }
+}
+
+std::string_view blend_name(fbe::gpu::blend_t blend) {
+    switch (blend) {
+    case fbe::gpu::blend_t::ALPHA:
+        return "alpha";
+    case fbe::gpu::blend_t::PREMULTIPLIED:
+        return "premultiplied";
+    case fbe::gpu::blend_t::ADD:
+        return "add";
+    case fbe::gpu::blend_t::MULTIPLY:
+        return "multiply";
+    default:
+        return "none";
+    }
+}
+
+std::string_view cull_name(VkCullModeFlags cull) {
+    switch (cull) {
+    case VK_CULL_MODE_NONE:
+        return "none";
+    case VK_CULL_MODE_FRONT_BIT:
+        return "front";
+    case VK_CULL_MODE_BACK_BIT:
+        return "back";
+    default:
+        return "both";
+    }
+}
+
+/// Logs, if it's asked for, a pipeline that a draw `waited` for, `spent` in all, as it was made
+/// at the draw or as one started before wasn't done.
+void log_drawn(const fbe::gpu::pipeline_desc_t& desc, bool started,
+               std::chrono::steady_clock::duration spent) {
+    if (!logging) {
+        return;
+    }
+    const double milliseconds = std::chrono::duration<double, std::milli>(spent).count();
+    std::string line = std::format("{:.1f} ms {}: shader {}", milliseconds,
+                                   started ? "waiting for a pipeline compiling since before the "
+                                             "draw"
+                                           : "compiling a pipeline at a draw",
+                                   desc.shader != nullptr ? desc.shader->name : "none");
+    if (desc.vertex != "vertexMain" || desc.fragment != "fragmentMain") {
+        line += std::format(" ({}, {})", desc.vertex, desc.fragment);
+    }
+    line += std::format(", color {}, depth {}, {} sample{}", format_name(desc.color),
+                        format_name(desc.depth), static_cast<std::uint32_t>(desc.samples),
+                        desc.samples == VK_SAMPLE_COUNT_1_BIT ? "" : "s");
+    if (desc.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {
+        line += std::format(", topology {}", static_cast<std::int32_t>(desc.topology));
+    }
+    if (desc.polygon != VK_POLYGON_MODE_FILL) {
+        line += ", wireframe";
+    }
+    line += std::format(", cull {}", cull_name(desc.cull));
+    if (desc.cull != VK_CULL_MODE_NONE && desc.front != VK_FRONT_FACE_COUNTER_CLOCKWISE) {
+        line += ", clockwise";
+    }
+    line += std::format(", blend {}", blend_name(desc.blend));
+    if (desc.depth_test || desc.depth_write) {
+        line += std::format(", depth {}{}{}", desc.depth_test ? "tested" : "",
+                            desc.depth_test && desc.depth_write ? " and " : "",
+                            desc.depth_write ? "written" : "");
+    }
+    if (desc.depth_clamp) {
+        line += ", depth clamped";
+    }
+    if (desc.constant_count > 0) {
+        line += ", constants";
+        for (std::uint32_t index = 0; index < desc.constant_count; ++index) {
+            line += std::format(" {}", desc.constants.at(index));
+        }
+    }
+    logged += line;
+    logged += '\n';
+}
+
 VkPipeline take_made(fbe::gpu::pipeline_desc_t desc) {
     const auto found = making().find(desc);
     const std::shared_ptr<making_t> job = found->second;
     making().erase(found);
+    if (logging && !fbe::jobs().finished(job->job)) {
+        const auto began = std::chrono::steady_clock::now();
+        fbe::jobs().wait(job->job);
+        log_drawn(desc, true, std::chrono::steady_clock::now() - began);
+    }
     fbe::jobs().wait(job->job);
     if (job->result != VK_SUCCESS) {
         fbe::gpu::fail_vulkan(std::format("couldn't make a pipeline of {}", desc.shader->name),
@@ -549,10 +680,12 @@ VkPipeline pipeline(const pipeline_desc_t& desc) {
         fail("the GPU hasn't started");
         return VK_NULL_HANDLE;
     }
+    const auto began = std::chrono::steady_clock::now();
     VkPipeline made = make_pipeline(*gpu, desc);
     if (made != VK_NULL_HANDLE) {
         pipelines().emplace(desc, made);
         ++made_count;
+        log_drawn(desc, false, std::chrono::steady_clock::now() - began);
     }
     return made;
 }
@@ -900,6 +1033,23 @@ FBE_API const char* fbe_gpu_pipeline_cache(void) {
 
 FBE_API int32_t fbe_gpu_pipelines(void) {
     return static_cast<std::int32_t>(pipelines().size());
+}
+
+FBE_API void fbe_gpu_set_pipeline_log(bool on) {
+    logging = on;
+    if (!on) {
+        logged.clear();
+    }
+}
+
+FBE_API bool fbe_gpu_pipeline_log(void) {
+    return logging;
+}
+
+FBE_API const char* fbe_gpu_take_pipeline_log(void) {
+    taken = std::move(logged);
+    logged.clear();
+    return taken.c_str();
 }
 
 } // extern "C"

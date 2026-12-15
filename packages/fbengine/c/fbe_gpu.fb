@@ -54,6 +54,9 @@ Public Extern "C" Lib "fbengine_native"
     Function fbe_gpu_set_pipeline_cache(path: CString)
     Function fbe_gpu_pipeline_cache(): CString
     Function fbe_gpu_pipelines(): Int32
+    Function fbe_gpu_set_pipeline_log(on: Bool)
+    Function fbe_gpu_pipeline_log(): Bool
+    Function fbe_gpu_take_pipeline_log(): CString
     Function fbe_gpu_set_lod_bias(bias: Float32): Bool
     Function fbe_gpu_lod_bias(): Float32
     Function fbe_gpu_set_anisotropy(anisotropy: Float32): Bool

@@ -14338,3 +14338,38 @@ TEST_CASE("a shader no pipeline can be made of draws as the scene's own, in stor
     fbe_shader_release(shader);
     fbe_material_release(material);
 }
+
+// Prepared, a camera's first frame compiles none of what comes after its own pass either: its
+// ambient occlusion, its HDR image's resolve, bloom and tonemap, and its FXAA.
+TEST_CASE("a camera prepared compiles none of its post processing at its first frame",
+          "[gpu][scene]") {
+    const scene_t scene;
+    require(fbe_camera_set_hdr(scene.camera, true));
+    require(fbe_camera_set_bloom(scene.camera, 1.0F, 1.0F));
+    require(fbe_camera_set_fxaa(scene.camera, true));
+    require(fbe_camera_set_temporal_aa(scene.camera, true));
+    require(fbe_camera_set_ambient_occlusion(scene.camera, 1.0F));
+    (void)wall(scene.world, -3.0F, 1.0F, unlit(0.0F, 0.0F, 1.0F));
+    require(fbe_render_prepare(scene.camera));
+    const std::uint64_t ticket = fbe_render_prepared();
+    REQUIRE(ticket != 0);
+    bool handed = false;
+    for (int waited = 0; waited < 60'000 && !handed; ++waited) {
+        fbe_jobs_hand_over();
+        for (std::int32_t i = 0; i < fbe_jobs_finished_count(); ++i) {
+            handed = handed || fbe_jobs_finished_at(i) == ticket;
+        }
+        fbe_jobs_forget_finished();
+        if (!handed) {
+            SDL_Delay(1);
+        }
+    }
+    REQUIRE(handed);
+    fbe_gpu_set_pipeline_log(true);
+    const fbe::golden::frame_t frame = scene.drawn();
+    const std::string logged = fbe_gpu_take_pipeline_log();
+    fbe_gpu_set_pipeline_log(false);
+    CHECK(logged.empty());
+    CHECK(near(middle(frame), { 0, 0, 255 }));
+    CHECK(fbe_gpu_validation_errors() == 0);
+}

@@ -35,6 +35,7 @@ End Struct
 End Struct
 
 Public Extern "C" Lib "fbengine_native"
+    Function fbe_2d_prepare(target: UInt64): Bool
     Function fbe_2d_clear(target: UInt64, pen: Ptr<fbe_2d_pen_t>): Bool
     Function fbe_2d_plot(target: UInt64, pen: Ptr<fbe_2d_pen_t>, x: Int32, y: Int32): Bool
     Function fbe_2d_line(target: UInt64, pen: Ptr<fbe_2d_pen_t>, x1: Int32, y1: Int32, x2: Int32,

@@ -136,6 +136,24 @@ fbe::gpu::blend_t blend_of(std::int32_t blend) {
     }
 }
 
+/// The pipeline a pen of `blend`, an FBE_2D_ blend, draws into `format` of `samples` with.
+fbe::gpu::pipeline_desc_t canvas_pipeline(VkFormat format, VkSampleCountFlagBits samples,
+                                          std::int32_t blend) {
+    return {
+        .shader = &fbe::shaders::canvas,
+        .color = format,
+        .samples = samples,
+        .blend = blend_of(blend),
+    };
+}
+
+/// The format a batch into `found` draws into: its view of its bytes, for stored values, if it
+/// has one; else its own.
+VkFormat format_of(const fbe::texture::texture_t& found, bool stored) {
+    return stored && found.stored_view != VK_NULL_HANDLE ? VK_FORMAT_R8G8B8A8_UNORM
+                                                         : found.vk_format;
+}
+
 /// Records a pass's draws, binding each blend's pipeline as it changes.
 void record(VkCommandBuffer commands, const push_t& push, const std::vector<draw_t>& drawn,
             VkFormat format, VkSampleCountFlagBits samples) {
@@ -150,12 +168,7 @@ void record(VkCommandBuffer commands, const push_t& push, const std::vector<draw
             continue;
         }
         if (draw.blend != bound) {
-            VkPipeline pipeline = fbe::gpu::pipeline({
-                .shader = &fbe::shaders::canvas,
-                .color = format,
-                .samples = samples,
-                .blend = blend_of(draw.blend),
-            });
+            VkPipeline pipeline = fbe::gpu::pipeline(canvas_pipeline(format, samples, draw.blend));
             if (pipeline == VK_NULL_HANDLE) {
                 continue;
             }
@@ -199,9 +212,7 @@ void flush() {
     const VkExtent2D extent{ .width = found->width, .height = found->height };
     // Stored values go into a target's bytes as they are, through its view of them if it has one,
     // and a pen's color as it's given, as into a target whose pixels are data.
-    const VkFormat format = stored && found->stored_view != VK_NULL_HANDLE
-                                ? VK_FORMAT_R8G8B8A8_UNORM
-                                : found->vk_format;
+    const VkFormat format = format_of(*found, stored);
     const VkSampleCountFlagBits samples = found->samples;
     const bool data =
         stored || found->format == FBE_TEXTURE_RGBA8_LINEAR || found->format == FBE_TEXTURE_R8;
@@ -750,6 +761,33 @@ bool draw_glyphs(std::uint64_t target, const fbe_2d_pen_t* pen, std::uint64_t pa
 } // namespace fbe::canvas
 
 extern "C" {
+
+FBE_API bool fbe_2d_prepare(uint64_t target) {
+    const std::uint64_t handle = target != 0 ? target : fbe_gpu_screen();
+    if (handle == 0) {
+        return fbe::fail("there's no screen, as there's no window");
+    }
+    const fbe::texture::texture_t* found = fbe::texture::find(handle);
+    if (found == nullptr) {
+        return false;
+    }
+    if (!found->target) {
+        return fbe::fail("the texture isn't a target, which draws");
+    }
+    // A lost GPU draws nothing, and makes its pipelines again as it starts.
+    if (fbe::gpu::lost()) {
+        return true;
+    }
+    for (const bool stored : { false, true }) {
+        for (std::int32_t blend = FBE_2D_SOLID; blend <= FBE_2D_MULTIPLY; ++blend) {
+            if (!fbe::gpu::start_pipeline(
+                    canvas_pipeline(format_of(*found, stored), found->samples, blend))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 FBE_API bool fbe_2d_clear(uint64_t target, const fbe_2d_pen_t* pen) {
     if (!begin(target, pen, FBE_2D_SOLID)) {

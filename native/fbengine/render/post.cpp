@@ -163,11 +163,7 @@ struct bloom_pass_t {
 /// Adds a pass of bloom's into a new target: the target, or no_resource, with fbe_error's why, if
 /// it can't be added.
 gpu::resource_t add_bloom_pass(const scene::camera_t& camera, const bloom_pass_t& pass) {
-    VkPipeline pipeline = gpu::pipeline({
-        .shader = &shaders::bloom,
-        .fragment = pass.entry,
-        .color = hdr_format,
-    });
+    VkPipeline pipeline = gpu::pipeline(bloom_pipeline(pass.entry));
     const gpu::transient_t level{
         .width = pass.size.width,
         .height = pass.size.height,
@@ -430,25 +426,43 @@ bool add_game_passes(const scene::camera_t& camera, std::span<const game_pass_t>
     return true;
 }
 
+gpu::pipeline_desc_t bloom_pipeline(std::string_view entry) {
+    return {
+        .shader = &shaders::bloom,
+        .fragment = entry,
+        .color = hdr_format,
+    };
+}
+
+std::size_t bloom_level_count(const scene::camera_t& camera, VkRect2D scissor) {
+    return camera.bloom_intensity > 0.0F
+               ? bloom_levels({ .width = scissor.extent.width, .height = scissor.extent.height })
+                     .size()
+               : 0U;
+}
+
+gpu::pipeline_desc_t tonemap_pipeline(const scene::camera_t& camera, VkFormat format,
+                                      VkSampleCountFlagBits samples, bool into_nothing) {
+    return {
+        .shader = &shaders::tonemap,
+        .color = format,
+        .samples = samples,
+        .blend =
+            camera.clears_color || into_nothing ? gpu::blend_t::NONE : gpu::blend_t::PREMULTIPLIED,
+    };
+}
+
 bool add_post_passes(const scene::camera_t& camera, gpu::resource_t image, gpu::resource_t into,
                      VkExtent2D size, VkFormat format, VkSampleCountFlagBits samples,
                      VkRect2D scissor, bool into_nothing) {
-    const bool blooms =
-        camera.bloom_intensity > 0.0F &&
-        !bloom_levels({ .width = scissor.extent.width, .height = scissor.extent.height }).empty();
+    const bool blooms = bloom_level_count(camera, scissor) > 0;
     const gpu::resource_t bloom =
         blooms ? add_bloom(camera, image, { .width = size.width, .height = size.height }, scissor)
                : gpu::no_resource;
     if (blooms && bloom == gpu::no_resource) {
         return false;
     }
-    VkPipeline pipeline = gpu::pipeline({
-        .shader = &shaders::tonemap,
-        .color = format,
-        .samples = samples,
-        .blend =
-            camera.clears_color || into_nothing ? gpu::blend_t::NONE : gpu::blend_t::PREMULTIPLIED,
-    });
+    VkPipeline pipeline = gpu::pipeline(tonemap_pipeline(camera, format, samples, into_nothing));
     if (pipeline == VK_NULL_HANDLE) {
         return false;
     }

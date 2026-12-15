@@ -19,6 +19,7 @@
 #include <gpu/vulkan.hpp>
 #include <numbers>
 #include <random>
+#include <SDL3/SDL.h>
 #include <set>
 #include <span>
 #include <string>
@@ -811,6 +812,91 @@ TEST_CASE("a line going back across its longer axis has the CPU's pixels, ties t
         require(fbe_2d_line(made, &ink, line[0], line[1], line[2], line[3]));
         CHECK(pixels_of(read(made), white) == expected_of({ line }, 512, 256));
     }
+    stop_gpu();
+}
+
+// Each pipeline a draw compiles is logged as it's asked for, once: what it is, and how long the
+// frame spent on it. Nothing's kept while it's off.
+TEST_CASE("a pipeline compiled at a draw is logged, saying what it is, as it's asked for",
+          "[gpu]") {
+    start();
+    const std::uint64_t made = target(16, 12);
+    const fbe_2d_pen_t added = pen(red, FBE_2D_ADD);
+    const fbe_2d_pen_t over = pen(green, FBE_2D_ALPHA);
+    const fbe_2d_pen_t times = pen(blue, FBE_2D_MULTIPLY);
+    CHECK_FALSE(fbe_gpu_pipeline_log());
+    require(fbe_2d_rect(made, &over, 2, 3, 5, 4, true));
+    static_cast<void>(read(made));
+    fbe_gpu_set_pipeline_log(true);
+    CHECK(fbe_gpu_pipeline_log());
+    CHECK(std::string_view(fbe_gpu_take_pipeline_log()).empty());
+
+    require(fbe_2d_rect(made, &added, 2, 3, 5, 4, true));
+    static_cast<void>(read(made));
+    const std::string logged = fbe_gpu_take_pipeline_log();
+    INFO(logged);
+    CHECK(std::ranges::count(logged, '\n') == 1);
+    CHECK(logged.ends_with('\n'));
+    CHECK(logged.contains(" ms compiling a pipeline at a draw: shader canvas, color "
+                          "R8G8B8A8_SRGB, depth none, 1 sample, cull none, blend add\n"));
+    CHECK(std::string_view(fbe_gpu_take_pipeline_log()).empty());
+    // Made, it's not logged again.
+    require(fbe_2d_rect(made, &added, 4, 3, 5, 4, true));
+    static_cast<void>(read(made));
+    CHECK(std::string_view(fbe_gpu_take_pipeline_log()).empty());
+    // Turning it off drops what's not taken, and logs none.
+    require(fbe_2d_rect(made, &times, 2, 3, 5, 4, true));
+    static_cast<void>(read(made));
+    fbe_gpu_set_pipeline_log(false);
+    fbe_gpu_set_pipeline_log(true);
+    CHECK(std::string_view(fbe_gpu_take_pipeline_log()).empty());
+    fbe_gpu_set_pipeline_log(false);
+    stop_gpu();
+}
+
+// Prepared, as under a loading screen, a target's first draws of every blend, in stored values
+// or not, compile nothing: a HUD's first additive image, say, which with the pipeline cache empty
+// was tens of milliseconds of its frame.
+TEST_CASE("a target prepared for 2D compiles nothing at its first draws", "[gpu]") {
+    start();
+    const std::uint64_t made = target(16, 12);
+    require(fbe_2d_prepare(made));
+    const std::uint64_t ticket = fbe_render_prepared();
+    REQUIRE(ticket != 0);
+    bool handed = false;
+    for (int waited = 0; waited < 60'000 && !handed; ++waited) {
+        fbe_jobs_hand_over();
+        for (std::int32_t i = 0; i < fbe_jobs_finished_count(); ++i) {
+            handed = handed || fbe_jobs_finished_at(i) == ticket;
+        }
+        fbe_jobs_forget_finished();
+        if (!handed) {
+            SDL_Delay(1);
+        }
+    }
+    REQUIRE(handed);
+    fbe_gpu_set_pipeline_log(true);
+    for (const std::int32_t stored : { 0, 1 }) {
+        for (std::int32_t blend = FBE_2D_SOLID; blend <= FBE_2D_MULTIPLY; ++blend) {
+            fbe_2d_pen_t drawing = pen(red, blend);
+            drawing.stored = stored;
+            require(fbe_2d_rect(made, &drawing, 2 + blend, 3, 5, 4, true));
+        }
+        static_cast<void>(read(made));
+    }
+    CHECK(std::string_view(fbe_gpu_take_pipeline_log()).empty());
+    fbe_gpu_set_pipeline_log(false);
+    // Only a target, or the screen, which there's none of without a window.
+    CHECK_FALSE(fbe_2d_prepare(0));
+    CHECK(std::string_view(fbe_error()).contains("no screen"));
+    const std::uint64_t sampled = fbe_texture_create(4, 4, FBE_TEXTURE_RGBA8, false);
+    REQUIRE(sampled != 0);
+    CHECK_FALSE(fbe_2d_prepare(sampled));
+    CHECK(std::string_view(fbe_error()).contains("isn't a target"));
+    fbe_texture_release(sampled);
+    fbe_texture_release(made);
+    CHECK_FALSE(fbe_2d_prepare(made));
+    CHECK(fbe_gpu_validation_errors() == 0);
     stop_gpu();
 }
 

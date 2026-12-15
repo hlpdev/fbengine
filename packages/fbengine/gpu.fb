@@ -221,6 +221,29 @@ Public Class Gpu
     /// can show.
     @MainThread Public Static Method Pipelines(): Int32 => fbe_gpu_pipelines()
 
+    /// Logs each pipeline a frame's draws need that isn't compiled yet, as Flip records the frame:
+    /// one compiled then, on the main thread, or one still compiling in the background since
+    /// before, which the frame waits for. Each line says how long the frame spent on it, and what
+    /// the pipeline is: its shader, the formats and samples it draws into, how it culls and
+    /// blends, whether it tests and writes depth, and its shader's constants. With the pipeline
+    /// cache empty, as on a player's first run, it says which draws make a frame slow, to be
+    /// prepared under a loading screen (Camera.Prepare, Canvas.Prepare). Off by default; turning
+    /// it off drops the lines not taken.
+    @MainThread Public Static Method SetPipelineLog(on: Bool)
+        fbe_gpu_set_pipeline_log(on)
+    End Method
+
+    /// Whether pipelines compiled at a draw are logged (SetPipelineLog).
+    @MainThread Public Static Method PipelineLog(): Bool => fbe_gpu_pipeline_log()
+
+    /// The lines logged since the last call, one a pipeline, each ending in a newline; "" for
+    /// none. Called after each Flip, its lines go with that frame.
+    @MainThread Public Static Method TakePipelineLog(): String
+        Unsafe
+            Return fbe_gpu_take_pipeline_log().ToString()
+        End Unsafe
+    End Method
+
     /// Biases which mipmap every texture is read from, added to the one the GPU picks: negative
     /// is sharper, and can shimmer, positive blurrier, as a texture detail setting wants; from -16
     /// to 16. What a GPU's samplers can't take, all of it on a Mac's, a scene's layers and maps take

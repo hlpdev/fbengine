@@ -6,7 +6,9 @@ Import std.core
 Import std.ffi
 Import std.math
 Import "./c/fbe_2d"
+Import "./c/fbe_render"
 Import "./collide"
+Import "./jobs"
 Import "./sprite2d"
 Import "./text"
 Import "./texture"
@@ -236,6 +238,20 @@ Public Final Class Canvas
             drawn = fbe_2d_text(into, AddressOf(used), font.Handle(), text, x, y)
         End Unsafe
         If !drawn Then Panic(LastError())
+    End Method
+
+    /// Prepares its target, as a game does under a loading screen, so the first draw into it with
+    /// each blend, in stored values or not, doesn't wait: the pipelines 2D draws into it with are
+    /// compiled on background threads, at its format and samples. With the pipeline cache empty,
+    /// as on a player's first run, compiling one at a draw can take tens of milliseconds of that
+    /// frame, a HUD's first additive image say. It finishes once they're compiled; a draw before
+    /// then waits for its own. A screen of other samples (Screen.SetSamples) wants preparing
+    /// again. It panics if the texture's been freed; while the GPU's lost it finishes at once.
+    @MainThread
+    Public Async Method Prepare()
+        Local into = Into("Prepare")
+        If !fbe_2d_prepare(into) Then Panic(LastError())
+        Await Jobs.Finished(fbe_render_prepared())
     End Method
 
     /// Fills its viewport with its color, replacing what's there, whatever its blend.

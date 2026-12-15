@@ -170,13 +170,17 @@ void finish_motion(motion_t& motion, const mat4_t& to_clip_now) {
     motion.indices.clear();
 }
 
+gpu::pipeline_desc_t resolve_pipeline() {
+    return {
+        .shader = &shaders::taa,
+        .color = VK_FORMAT_R16G16B16A16_SFLOAT,
+    };
+}
+
 gpu::resource_t add_resolve(history_t& history, const scene::camera_t& camera,
                             const scene::view_t& view, gpu::resource_t image,
                             gpu::resource_t prepass, const recorded_pass_t& scene_pass) {
-    VkPipeline pipeline = gpu::pipeline({
-        .shader = &shaders::taa,
-        .color = VK_FORMAT_R16G16B16A16_SFLOAT,
-    });
+    VkPipeline pipeline = gpu::pipeline(resolve_pipeline());
     if (pipeline == VK_NULL_HANDLE) {
         return gpu::no_resource;
     }

@@ -149,7 +149,8 @@ FBE_API bool fbe_render_camera(uint64_t camera, float tween);
 // fbe_render_camera starts those a frame needs on workers too, and waits for them at the Flip.
 // True, and nothing, while the GPU's lost; false, with fbe_error's why, as fbe_render_camera.
 FBE_API bool fbe_render_prepare(uint64_t camera);
-// A ticket (fbe_jobs_finished_at) handed over once every pipeline being made now is made.
+// A ticket (fbe_jobs_finished_at) handed over once every pipeline being made now is made, those
+// fbe_2d_prepare started too.
 FBE_API uint64_t fbe_render_prepared(void);
 // The most a side of the atlas shadows share can be, 256 to 8192, 4096 at first, up to what the
 // device goes to. It's as big as they need up to there, and let go of once they're gone.

@@ -35,15 +35,23 @@ struct occlusion_data_t {
     std::array<std::int32_t, 2> way{};
 };
 
+} // namespace
+
+gpu::pipeline_desc_t occlusion_pipeline(std::string_view entry) {
+    return {
+        .shader = &shaders::ssao,
+        .fragment = entry,
+        .color = VK_FORMAT_R8_UNORM,
+    };
+}
+
+namespace {
+
 /// A pass of it into a new target: the target, or no_resource, with fbe_error's why.
 gpu::resource_t add_occlusion_pass(std::string_view entry, const occlusion_data_t& data,
                                    gpu::resource_t prepass, gpu::resource_t source,
                                    VkExtent2D size) {
-    VkPipeline pipeline = gpu::pipeline({
-        .shader = &shaders::ssao,
-        .fragment = entry,
-        .color = VK_FORMAT_R8_UNORM,
-    });
+    VkPipeline pipeline = gpu::pipeline(occlusion_pipeline(entry));
     const gpu::transient_t level{
         .width = size.width,
         .height = size.height,

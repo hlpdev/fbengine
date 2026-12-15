@@ -22,6 +22,7 @@
 #include <cstring>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -374,6 +375,19 @@ gpu::resource_t add_ambient_occlusion(const scene::camera_t& camera, const scene
                                       gpu::resource_t prepass, const recorded_pass_t& scene_pass,
                                       const std::array<float, 2>& jitter, std::uint32_t frame,
                                       VkExtent2D size);
+
+/// The pipelines of what comes after a camera's own pass, as each pass asks for them and as
+/// Prepare starts them: ambient occlusion's, of its `entry`; temporal antialiasing's resolve;
+/// bloom's, of its `entry`, and how many levels a camera's bloom has in `scissor`, 0 for none; the
+/// tonemap's into `format` of `samples`, blending nothing if `into_nothing`; and FXAA's.
+gpu::pipeline_desc_t occlusion_pipeline(std::string_view entry);
+gpu::pipeline_desc_t resolve_pipeline();
+gpu::pipeline_desc_t bloom_pipeline(std::string_view entry);
+std::size_t bloom_level_count(const scene::camera_t& camera, VkRect2D scissor);
+gpu::pipeline_desc_t tonemap_pipeline(const scene::camera_t& camera, VkFormat format,
+                                      VkSampleCountFlagBits samples, bool into_nothing);
+gpu::pipeline_desc_t fxaa_pipeline(const scene::camera_t& camera, VkFormat format,
+                                   VkSampleCountFlagBits samples);
 
 /// Adds a camera's FXAA, from a picture done but for it: false, with fbe_error's why, if it can't.
 bool add_fxaa(const scene::camera_t& camera, gpu::resource_t image, gpu::resource_t into,

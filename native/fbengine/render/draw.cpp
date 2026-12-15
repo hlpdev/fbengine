@@ -929,6 +929,52 @@ bool reflected_view(const scene::view_t& view, const mat4_t& mirror, scene::view
     return true;
 }
 
+/// The formats and samples a camera's passes after its own draw into, and what it has of them.
+struct after_t {
+    bool occludes = false;
+    bool temporal = false;
+    bool read_after = false;
+    VkFormat target_format = VK_FORMAT_UNDEFINED;
+    VkFormat picture_format = VK_FORMAT_UNDEFINED;
+    VkFormat drawn_format = VK_FORMAT_UNDEFINED;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    VkRect2D scissor{};
+};
+
+/// Starts the pipelines of the passes draw_camera adds after `camera`'s own, as it adds them: its
+/// ambient occlusion, its HDR image's resolve, bloom, and tonemap, and its FXAA. Its game's own
+/// passes are made as they're found, which Prepare does too.
+void start_post_pipelines(const scene::camera_t& camera, const after_t& after) {
+    std::vector<gpu::pipeline_desc_t> wanted;
+    if (after.occludes) {
+        wanted.push_back(occlusion_pipeline("occlusionMain"));
+        wanted.push_back(occlusion_pipeline("blurMain"));
+    }
+    if (camera.hdr) {
+        if (after.temporal) {
+            wanted.push_back(resolve_pipeline());
+        }
+        const std::size_t levels = bloom_level_count(camera, after.scissor);
+        if (levels > 0) {
+            wanted.push_back(bloom_pipeline("downMain"));
+        }
+        if (levels > 1) {
+            wanted.push_back(bloom_pipeline("upMain"));
+        }
+        wanted.push_back(
+            after.read_after
+                ? tonemap_pipeline(camera, after.picture_format, VK_SAMPLE_COUNT_1_BIT, true)
+                : tonemap_pipeline(camera, after.target_format, after.samples, false));
+    }
+    if (camera.fxaa) {
+        wanted.push_back(fxaa_pipeline(camera, after.drawn_format, after.samples));
+    }
+    for (const gpu::pipeline_desc_t& desc : wanted) {
+        // One that can't be made is refused as its pass asks for it.
+        static_cast<void>(gpu::start_pipeline(desc));
+    }
+}
+
 } // namespace
 
 bool has_target(std::uint32_t slot) {
@@ -1104,6 +1150,16 @@ bool draw_camera(std::uint32_t slot, float tween) {
             start_pipelines(*prepass_of(pass->views.back(), *pass));
         }
         start_pipelines(*pass);
+        start_post_pipelines(camera, {
+                                         .occludes = occludes,
+                                         .temporal = temporal,
+                                         .read_after = read_after,
+                                         .target_format = target_format,
+                                         .picture_format = picture.format,
+                                         .drawn_format = drawn_format,
+                                         .samples = samples,
+                                         .scissor = pass->scissor,
+                                     });
         return true;
     }
     const bool whole = from_x == 0 && from_y == 0 && pass->scissor.extent.width == target_width &&

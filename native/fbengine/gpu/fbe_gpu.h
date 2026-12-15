@@ -129,6 +129,18 @@ FBE_API void fbe_gpu_set_pipeline_cache(const char* path);
 FBE_API const char* fbe_gpu_pipeline_cache(void);
 // How many pipelines the GPU has made.
 FBE_API int32_t fbe_gpu_pipelines(void);
+// Whether each pipeline a frame's draws need that isn't made yet is logged as the frame's
+// recorded, at its Flip: one compiled then, on the main thread, or one compiling in the
+// background since before (as a camera's pass starts its pipelines, and Prepare does) that isn't
+// done yet, which the frame waits for. Each line says how long the frame spent on it, and what
+// the pipeline is: its shader, the formats and samples it draws into, how it culls and blends,
+// whether it tests and writes depth, and its shader's constants. Off by default; turning it off
+// drops the lines not taken.
+FBE_API void fbe_gpu_set_pipeline_log(bool on);
+FBE_API bool fbe_gpu_pipeline_log(void);
+// The lines logged since the last take, each ending in a newline; "" for none. Kept until the next
+// call.
+FBE_API const char* fbe_gpu_take_pipeline_log(void);
 
 // How far every texture's mipmaps are biased, added to the level the GPU picks: negative is
 // sharper, positive blurrier; false if it's not -16 to 16. The GPU's limit clamps it, and a GPU
