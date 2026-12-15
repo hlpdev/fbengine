@@ -1040,7 +1040,8 @@ bool draw_camera(std::uint32_t slot, float tween) {
     if (!drawn_view(s.entities.slots.handle(slot), width, height, tween, own, view, shows)) {
         return false;
     }
-    if (!shows) {
+    // Prepared, a hidden camera is as it'd be shown, since a game hides one till it's first used.
+    if (!shows && !(preparing() && view.sized)) {
         return true;
     }
     const scene::tweened_t tweened(tween);

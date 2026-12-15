@@ -14339,18 +14339,11 @@ TEST_CASE("a shader no pipeline can be made of draws as the scene's own, in stor
     fbe_material_release(material);
 }
 
-// Prepared, a camera's first frame compiles none of what comes after its own pass either: its
-// ambient occlusion, its HDR image's resolve, bloom and tonemap, and its FXAA.
-TEST_CASE("a camera prepared compiles none of its post processing at its first frame",
-          "[gpu][scene]") {
-    const scene_t scene;
-    require(fbe_camera_set_hdr(scene.camera, true));
-    require(fbe_camera_set_bloom(scene.camera, 1.0F, 1.0F));
-    require(fbe_camera_set_fxaa(scene.camera, true));
-    require(fbe_camera_set_temporal_aa(scene.camera, true));
-    require(fbe_camera_set_ambient_occlusion(scene.camera, 1.0F));
-    (void)wall(scene.world, -3.0F, 1.0F, unlit(0.0F, 0.0F, 1.0F));
-    require(fbe_render_prepare(scene.camera));
+namespace {
+
+/// Prepares a camera and waits till every pipeline it started is made.
+void prepare_and_wait(std::uint64_t camera) {
+    require(fbe_render_prepare(camera));
     const std::uint64_t ticket = fbe_render_prepared();
     REQUIRE(ticket != 0);
     bool handed = false;
@@ -14365,6 +14358,47 @@ TEST_CASE("a camera prepared compiles none of its post processing at its first f
         }
     }
     REQUIRE(handed);
+}
+
+} // namespace
+
+// Prepared, a camera's first frame compiles none of what comes after its own pass either: its
+// ambient occlusion, its HDR image's resolve, bloom and tonemap, and its FXAA.
+TEST_CASE("a camera prepared compiles none of its post processing at its first frame",
+          "[gpu][scene]") {
+    const scene_t scene;
+    require(fbe_camera_set_hdr(scene.camera, true));
+    require(fbe_camera_set_bloom(scene.camera, 1.0F, 1.0F));
+    require(fbe_camera_set_fxaa(scene.camera, true));
+    require(fbe_camera_set_temporal_aa(scene.camera, true));
+    require(fbe_camera_set_ambient_occlusion(scene.camera, 1.0F));
+    (void)wall(scene.world, -3.0F, 1.0F, unlit(0.0F, 0.0F, 1.0F));
+    prepare_and_wait(scene.camera);
+    fbe_gpu_set_pipeline_log(true);
+    const fbe::golden::frame_t frame = scene.drawn();
+    const std::string logged = fbe_gpu_take_pipeline_log();
+    fbe_gpu_set_pipeline_log(false);
+    CHECK(logged.empty());
+    CHECK(near(middle(frame), { 0, 0, 255 }));
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
+// A camera hidden till it's first used, as a security monitor's is, is prepared as it'll draw once
+// it's shown.
+TEST_CASE("a camera prepared hidden compiles nothing at its first frame shown", "[gpu][scene]") {
+    const scene_t scene;
+    const bool itself = GENERATE(true, false);
+    CAPTURE(itself);
+    require(fbe_camera_set_hdr(scene.camera, true));
+    require(fbe_camera_set_fxaa(scene.camera, true));
+    (void)wall(scene.world, -3.0F, 1.0F, unlit(0.0F, 0.0F, 1.0F));
+    const std::uint64_t parent = fbe_entity_create(scene.world, 0, FBE_ENTITY_PIVOT);
+    REQUIRE(parent != 0);
+    require(fbe_entity_set_parent(scene.camera, parent, false));
+    require(fbe_entity_set_hidden(itself ? scene.camera : parent, true));
+    prepare_and_wait(scene.camera);
+    require(fbe_entity_set_hidden(scene.camera, false));
+    require(fbe_entity_set_hidden(parent, false));
     fbe_gpu_set_pipeline_log(true);
     const fbe::golden::frame_t frame = scene.drawn();
     const std::string logged = fbe_gpu_take_pipeline_log();

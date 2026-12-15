@@ -99,8 +99,9 @@ Extend Camera
     /// Prepares the camera, as a game does under a loading screen, so nothing it could draw waits
     /// the first time it's drawn: the pipelines it draws with are made on workers, and what it
     /// draws is sent to the GPU, taking everything of its World, out of its view, hidden, faded
-    /// out, or at any level of detail; shadows are those of the lights that cast now. It draws
-    /// nothing, and finishes once all it started is made. A draw before then waits for what it's
+    /// out, or at any level of detail; shadows are those of the lights that cast now. A hidden
+    /// camera is prepared as it'd draw shown. It draws nothing, and finishes once all it started
+    /// is made. A draw before then waits for what it's
     /// drawn with, as a frame's first draw of something new does, whose pipelines Render starts on
     /// workers too. It panics as Render does; while the GPU's lost it finishes at once.
     @MainThread

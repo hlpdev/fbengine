@@ -145,6 +145,7 @@ FBE_API bool fbe_render_camera(uint64_t camera, float tween);
 // starts making, on workers, the pipelines it could draw with, and sends to the GPU what it could
 // draw, as fbe_render_camera would from where it is, but taking everything of its World, out of its
 // view, hidden, faded out or at any level of detail. Shadows are those of the lights that cast now.
+// A hidden camera, or one under a hidden entity, is prepared as it'd draw shown.
 // It draws nothing. A pipeline not made yet when it's first drawn is waited for, as
 // fbe_render_camera starts those a frame needs on workers too, and waits for them at the Flip.
 // True, and nothing, while the GPU's lost; false, with fbe_error's why, as fbe_render_camera.

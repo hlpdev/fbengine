@@ -501,8 +501,9 @@ bool drawn_view(std::uint64_t camera, float target_width, float target_height, f
         return fail(std::format("a tween is 0 to 1, not {}", tween));
     }
     const camera_t& found = s.cameras[s.entities.component[slot]];
-    shows = scene::showing(slot) && scene::view_of(found, target_width, target_height, view) &&
-            view.sized;
+    // Its view's worked out hidden too, for fbe_render_prepare, which prepares it as it'd be shown.
+    shows = scene::view_of(found, target_width, target_height, view) && view.sized &&
+            scene::showing(slot);
     // Seen from where the camera is between the steps, as everything else is drawn.
     const scene::pose_t eye = scene::tweened_t(tween).pose(slot);
     view.position = eye.matrix.axis(3);
