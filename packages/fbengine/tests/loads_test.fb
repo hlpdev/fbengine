@@ -4,6 +4,7 @@
 Import std.collections
 Import std.compress
 Import std.core
+Import std.ffi
 Import std.image.image
 Import std.image.png
 Import std.io
@@ -36,6 +37,25 @@ Class Picture Implements Asset
             Throw IOError(IOErrorKind.INVALID_DATA, "too wide for a picture", load.Path())
         End If
         Return Picture(image.Width, image.Height, image.Format)
+    End Method
+End Class
+
+// An Asset of a bytes load, which times how long its bytes took to hand over.
+Class TimedBytes Implements Asset
+    Field Count: Int
+    Field Took: Duration
+
+    New(count: Int, took: Duration)
+        Count = count
+        Took = took
+    End New
+
+    Public Static Method LoadKind(): AssetKind => AssetKind.BYTES
+
+    Public Static Method FromLoad(load: AssetLoad): TimedBytes Throws IOError
+        Local since = Instant.Now()
+        Local bytes = Try load.Bytes()
+        Return TimedBytes(bytes.Count, Instant.Now() - since)
     End Method
 End Class
 
@@ -90,6 +110,41 @@ Function LoadMakesAnAssetNow() Throws IOError
     Expect(model.Info.Scenes == 1)
     // What the loads made is the Assets' now, so the loads are gone.
     Expect(fbe_assets_count() == loads)
+End Function
+
+// A bytes load's bytes are handed over as one copy of memory, not a byte at a time, which took a
+// 3 MB file 6 to 9 ms of the main thread's: 16 MB of them take about what an array's Resize to
+// 16 MB, which is std's half, and a copy of 16 MB do, the least of a few of each, so what else the
+// machine's doing counts little.
+@Test
+Function BytesAreHandedOverAsOneCopy() Throws IOError
+    Local size = 16 * 1024 * 1024
+    Local made: UInt8[] = []
+    made.Resize(size, 7)
+    Assets.MountFiles("res://test-handed", {"big.bin": made})
+    Defer Assets.Unmount("res://test-handed")
+    Local resized = 1000.Seconds
+    Local copied = 1000.Seconds
+    Local handed = 1000.Seconds
+    For again = 1 To 5
+        Local since = Instant.Now()
+        Local into: UInt8[] = []
+        into.Resize(size, 0)
+        Local took = Instant.Now() - since
+        resized = took < resized ? took : resized
+        since = Instant.Now()
+        Unsafe
+            Mem.Copy(AddressOf(into[0]), AddressOf(made[again]), size - 8)
+        End Unsafe
+        took = Instant.Now() - since
+        copied = took < copied ? took : copied
+        Assets.ForgetLoaded("res://test-handed")
+        Local timed = Try Assets.Load<TimedBytes>("res://test-handed/big.bin")
+        Expect(timed.Count == size)
+        handed = timed.Took < handed ? timed.Took : handed
+    End For
+    // Past the Resize, a byte at a time cost about as much again, 35 ms to its 36 in a debug build.
+    Expect(handed - resized < resized / 4 + copied * 8 + 2.Milliseconds)
 End Function
 
 @Test
