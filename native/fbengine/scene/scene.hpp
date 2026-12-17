@@ -643,6 +643,11 @@ void set_move_path(move_path_t path);
 std::size_t move_scratch_kept();
 std::size_t move_scratch_count();
 std::size_t moves_run_here();
+/// Whether a World's collide goes by what its last kept, as it does but for tests that compare;
+/// and how many moves the last worked out, and how many targets it built again.
+void set_collide_keeping(bool on);
+std::size_t moves_worked_out();
+std::size_t targets_built_again();
 /// The lights among some entities and under them in the tree's order, depth first, each parent
 /// before its children, by a stack of their own, so no tree is too deep.
 void lights_in(const std::vector<std::uint32_t>& among, std::vector<std::uint32_t>& found);
