@@ -427,7 +427,7 @@ good modern engine on its own. Every structural choice is checked against both.
   undecoded, as before. The coordinator's decision, 2026-11-10: a game's lightmaps with no
   sidecars were linear in debug and sRGB in its pak, where their models couldn't be read.
 - The engine loads modern formats only: glTF for meshes, scenes, and animation; KTX2, PNG, and
-  JPEG for textures; OGG, WAV, and FLAC for sound. Converting anything else is a game's own
+  JPEG for textures; OGG, WAV, FLAC, and MP3 for sound. Converting anything else is a game's own
   tooling, outside the engine and the language (the user, 2026-10-31).
 
 ## Threads

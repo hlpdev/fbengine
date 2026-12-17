@@ -3,9 +3,9 @@
 
 # miniaudio, compiled here into a static library of its own, without its warnings, as it ships no
 # CMake build fbengine wants: SOURCE_SUBDIR names a folder it doesn't have, so only its sources
-# come. The engine loads OGG, WAV, and FLAC, never MP3, and writes no sound files; Ogg Vorbis is
-# stb_vorbis, from miniaudio's extras, which its implementation finds declared before it. Its
-# extras' reverb node, verblib's Freeverb, is the buses' reverb.
+# come. The engine loads OGG, WAV, FLAC, and MP3, a player's own music (dr_mp3, in miniaudio), and
+# writes no sound files; Ogg Vorbis is stb_vorbis, from miniaudio's extras, which its implementation
+# finds declared before it. Its extras' reverb node, verblib's Freeverb, is the buses' reverb.
 FetchContent_Declare(
   miniaudio
   GIT_REPOSITORY https://github.com/mackron/miniaudio.git
@@ -161,7 +161,7 @@ file(WRITE "${fbengine_miniaudio_source}.in" [=[
 configure_file("${fbengine_miniaudio_source}.in" "${fbengine_miniaudio_source}" COPYONLY)
 add_library(fbengine_miniaudio STATIC "${fbengine_miniaudio_source}")
 target_include_directories(fbengine_miniaudio SYSTEM PUBLIC "${miniaudio_SOURCE_DIR}")
-target_compile_definitions(fbengine_miniaudio PUBLIC MA_NO_MP3 MA_NO_ENCODING)
+target_compile_definitions(fbengine_miniaudio PUBLIC MA_NO_ENCODING)
 # miniaudio's COM on Windows is apartment-threaded, as SDL's OLE, which a window's drag and drop
 # needs, is on the same thread; multithreaded, miniaudio's default, would make OleInitialize fail.
 target_compile_definitions(fbengine_miniaudio PRIVATE MA_COINIT_VALUE=2)

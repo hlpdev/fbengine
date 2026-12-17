@@ -20,7 +20,7 @@ Local channel = drip.Play()
 channel.SetPitch(1.2)
 ```
 
-Sounds are WAV, FLAC, or Ogg Vorbis, told apart by their bytes, decoded whole by `Sound.Load` or
+Sounds are WAV, FLAC, Ogg Vorbis, or MP3, told apart by their bytes, decoded whole by `Sound.Load` or
 decoded as they play by `Sound.Stream`, for music. A crossfade is one channel's `FadeOut` and the
 next one's `Play(fadeIn: ...)`.
 

@@ -2,7 +2,7 @@
 # Makes the decoders' fuzz corpus, the seeds tests/audio/fuzz_tests.cpp changes and cuts short:
 # a tenth of a second of a rising sweep with a little noise, in each format and encoding miniaudio
 # reads (WAV's PCM, float, a-law, mu-law, and ADPCM, and AIFF, W64, and RF64; FLAC, alone and in
-# Ogg; Ogg Vorbis), and Ogg Opus, which it doesn't. Run it from this folder with ffmpeg on PATH;
+# Ogg; Ogg Vorbis; MP3), and Ogg Opus, which it doesn't. Run it from this folder with ffmpeg on PATH;
 # the repository's own, made by this alone.
 set -e
 sweep='aevalsrc=0.4*sin(2*PI*(200+3000*t)*t)+0.05*(random(0)-0.5):s=48000:d=0.1'
@@ -39,6 +39,13 @@ make aiff_s16_stereo_44100.aiff -ar 44100 -ac 2 -c:a pcm_s16be
 make w64_s16_stereo_44100.w64 -ar 44100 -ac 2 -c:a pcm_s16le
 make rf64_s16_stereo_44100.wav -ar 44100 -ac 2 -c:a pcm_s16le -rf64 always
 make ogg_flac_s16_stereo_44100.ogg -ar 44100 -ac 2 -c:a flac
+# MP3 by LAME: MPEG-1 at a constant rate, MPEG-2 at a variable one, and MPEG-2.5's lowest rate,
+# each with the Info or Xing frame that says its padding; and one with an ID3v2 tag before it.
+make mp3_cbr_stereo_44100.mp3 -ar 44100 -ac 2 -c:a libmp3lame -b:a 128k
+make mp3_vbr_mono_22050.mp3 -ar 22050 -ac 1 -c:a libmp3lame -q:a 6
+make mp3_cbr_mono_8000.mp3 -ar 8000 -ac 1 -c:a libmp3lame -b:a 16k
+ffmpeg -hide_banner -loglevel error -f lavfi -i "$sweep" -bitexact -ar 48000 -ac 2 -c:a libmp3lame \
+    -b:a 96k -metadata title=corpus -metadata artist=fbengine -y mp3_id3v2_stereo_48000.mp3
 # A WAV with a LIST chunk of tags before its data, which -map_metadata -1 would leave out.
 ffmpeg -hide_banner -loglevel error -f lavfi -i "$sweep" -bitexact -ar 44100 -ac 1 -c:a pcm_s16le \
     -metadata title=corpus -metadata artist=fbengine -y wav_s16_mono_list_chunk.wav

@@ -147,8 +147,8 @@ void fuzzed(const std::vector<std::filesystem::path>& files, std::uint64_t seed)
 TEST_CASE("every seed of the corpus is a sound, but Opus, which miniaudio doesn't read") {
     REQUIRE(fbe_audio_start(2, rate, 2, nullptr, 0.0));
     const std::vector<std::filesystem::path> files =
-        seeds({ ".wav", ".w64", ".aiff", ".flac", ".ogg" });
-    CHECK(files.size() >= 23);
+        seeds({ ".wav", ".w64", ".aiff", ".flac", ".ogg", ".mp3" });
+    CHECK(files.size() >= 27);
     for (const std::filesystem::path& path : files) {
         const std::string name = path.filename().string();
         if (path.parent_path().filename() == "found") {
@@ -211,6 +211,10 @@ TEST_CASE("every Ogg of the corpus, Vorbis and FLAC, cut short and changed, is a
           "error",
           "[stability]") {
     fuzzed(seeds({ ".ogg" }), 0x8CB92BA72F3D8DD7ULL);
+}
+
+TEST_CASE("every MP3 of the corpus, cut short and changed, is a sound or an error", "[stability]") {
+    fuzzed(seeds({ ".mp3" }), 0x94D049BB133111EBULL);
 }
 
 // The files the package's tests keep for what once broke a decoder, cut short and changed too.

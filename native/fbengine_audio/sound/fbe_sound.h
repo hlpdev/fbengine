@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-// Decodes a sound, WAV, FLAC, or Ogg Vorbis, told apart by its bytes, from the `size` bytes at
+// Decodes a sound, WAV, FLAC, Ogg Vorbis, or MP3, told apart by its bytes, from the `size` bytes at
 // `data`, which it doesn't keep; 0 if it can't, or it has no frames, or more than 8 channels.
 FBE_AUDIO_API uint64_t fbe_sound_load(const uint8_t* data, int64_t size);
 // Keeps a copy of the `size` bytes at `data`, a sound file as fbe_sound_load reads, which each

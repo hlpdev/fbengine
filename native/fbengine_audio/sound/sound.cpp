@@ -90,7 +90,7 @@ bool open(decoder_t& decoder, const std::uint8_t* data, std::int64_t size) {
         ma_decoder_init_memory(data, static_cast<std::size_t>(size), &config, &decoder.decoder);
     if (result != MA_SUCCESS) {
         return fbe::audio::fail(
-            "couldn't read the sound: it isn't WAV, FLAC, or Ogg Vorbis, or it's corrupt");
+            "couldn't read the sound: it isn't WAV, FLAC, Ogg Vorbis, or MP3, or it's corrupt");
     }
     decoder.open = true;
     return true;
@@ -217,7 +217,7 @@ std::unique_ptr<fbe::audio::sound_data_t> made_sound(const std::uint8_t* data, s
     std::unique_ptr<fbe::audio::stream_decoder_t> first = open_stream(file);
     if (first == nullptr) {
         fbe::audio::fail(
-            "couldn't read the sound: it isn't WAV, FLAC, or Ogg Vorbis, or it's corrupt");
+            "couldn't read the sound: it isn't WAV, FLAC, Ogg Vorbis, or MP3, or it's corrupt");
         return nullptr;
     }
     std::unique_ptr<fbe::audio::sound_data_t> made = describe(first->decoder);

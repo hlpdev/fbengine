@@ -12,7 +12,7 @@ Import "./bus"
 Import "./c/fbe_sound"
 Import "./channel"
 
-/// A sound that can't be read, or isn't WAV, FLAC, or Ogg Vorbis.
+/// A sound that can't be read, or isn't WAV, FLAC, Ogg Vorbis, or MP3.
 Public Class SoundError Extends Error
 End Class
 
@@ -47,26 +47,26 @@ Public Final Class Sound Implements Asset
         Self.handle = handle
     End New
 
-    /// Reads and decodes the sound file at `path`, WAV, FLAC, or Ogg Vorbis, whatever its name
+    /// Reads and decodes the sound file at `path`, WAV, FLAC, Ogg Vorbis, or MP3, whatever its name
     /// says, at its own rate and channels.
     @MainThread Public Static Method Load(path: Path): Sound Throws IOError, SoundError
         Local bytes = Try File.ReadBytes(path)
         Return Try Make(bytes, False, "{path}: ")
     End Method
 
-    /// Decodes a sound file's `bytes`, WAV, FLAC, or Ogg Vorbis, which it doesn't keep.
+    /// Decodes a sound file's `bytes`, WAV, FLAC, Ogg Vorbis, or MP3, which it doesn't keep.
     @MainThread Public Static Method FromBytes(bytes: UInt8[]): Sound Throws SoundError
         Return Try Make(bytes, False, "")
     End Method
 
-    /// Reads the sound file at `path`, WAV, FLAC, or Ogg Vorbis, whatever its name says, and
+    /// Reads the sound file at `path`, WAV, FLAC, Ogg Vorbis, or MP3, whatever its name says, and
     /// keeps it, for each Channel playing it to decode as it plays.
     @MainThread Public Static Method Stream(path: Path): Sound Throws IOError, SoundError
         Local bytes = Try File.ReadBytes(path)
         Return Try Make(bytes, True, "{path}: ")
     End Method
 
-    /// Keeps a copy of a sound file's `bytes`, WAV, FLAC, or Ogg Vorbis, for each Channel playing
+    /// Keeps a copy of a sound file's `bytes`, WAV, FLAC, Ogg Vorbis, or MP3, for each Channel playing
     /// it to decode as it plays.
     @MainThread Public Static Method StreamBytes(bytes: UInt8[]): Sound Throws SoundError
         Return Try Make(bytes, True, "")
@@ -144,7 +144,7 @@ Public Final Class Sound Implements Asset
     Public Static Method LoadKind(): AssetKind => AssetKind.BYTES
 
     /// One of the sound file `load` read, as its sidecar's SoundSettings say. It throws an IOError
-    /// of INVALID_DATA for bytes that aren't WAV, FLAC, or Ogg Vorbis.
+    /// of INVALID_DATA for bytes that aren't WAV, FLAC, Ogg Vorbis, or MP3.
     @MainThread
     Public Static Method FromLoad(load: AssetLoad): Sound Throws IOError
         Local settings = Try load.Settings<SoundSettings>()

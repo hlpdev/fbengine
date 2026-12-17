@@ -48,6 +48,34 @@ Function FlacMixesAsTheWavItWasMadeFrom() Throws AudioError, SoundError
     Expect(loudest > 0.1)
 End Function
 
+// MP3, as a player's own music tracks may be: data/tone.mp3 is data/tone.wav through LAME at 64 kb/s,
+// whose header says how much it padded, so it has the WAV's frames, and is near its samples.
+@Test
+Function Mp3DecodesNearTheWavItWasMadeFrom() Throws AudioError, SoundError
+    Local mp3 = Try Sound.FromBytes(Embed("data/tone.mp3"))
+    Expect(mp3.SampleRate() == 48000)
+    Expect(mp3.Channels() == 1)
+    Expect(mp3.Frames() == 2400)
+    Local streamed = Try Sound.StreamBytes(Embed("data/tone.mp3"))
+    Expect(streamed.SampleRate() == 48000 && streamed.Frames() == 2400)
+    Try Audio.Start(AudioDevice.MANUAL, 48000, 1)
+    Defer Audio.Stop()
+    Local wav = Try Sound.FromBytes(Embed("data/tone.wav"))
+    wav.Play()
+    Local fromWav = Audio.Mix(2400)
+    mp3.Play()
+    Local fromMp3 = Audio.Mix(2400)
+    streamed.Play()
+    Local fromStream = Audio.Mix(2400)
+    Expect(fromMp3 == fromStream)
+    Local furthest: Float32 = 0.0
+    For index, sample In fromWav
+        Local apart = Abs(fromMp3[index] - sample)
+        furthest = apart > furthest ? apart : furthest
+    End For
+    Expect(furthest < 0.05)
+End Function
+
 @Test
 Function BytesThatArentASoundThrow()
     Expect(ExpectThrows<SoundError>(Sound.FromBytes([1, 2, 3, 4] As UInt8[])) != Null)
