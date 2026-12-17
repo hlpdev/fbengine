@@ -1023,3 +1023,50 @@ TEST_CASE("a free child under a blocked parent goes back with it, whichever was 
     CHECK(first_parent.x < 9.6F);
     CHECK(first_child.x == first_parent.x);
 }
+
+// A mover resting on ground touches it at every collide, standing still or walking along it, not
+// only when it moved into it, so a game's "is it on a floor" is the same every tick; one just off
+// the ground, by more than the skin, touches nothing.
+TEST_CASE("a mover resting on ground touches it at every collide", "[scene]") {
+    const test_world_t world;
+    const std::uint64_t floor = level(world.handle, fbe_geometry_plane(1));
+    fbe_entity_set_scale(floor, 20.0F, 1.0F, 20.0F, FBE_SPACE_LOCAL);
+    const std::uint64_t made = mover(world.handle, 0.0F, 0.6F, 0.0F, 0.5F);
+    const auto touched_floor = [&] {
+        std::array<fbe_collision_t, 8> touched{};
+        const std::int32_t count = fbe_entity_collisions(made, touched.data(), 8);
+        REQUIRE(count >= 0);
+        return std::ranges::any_of(touched.begin(), touched.begin() + count,
+                                   [&](const fbe_collision_t& one) {
+                                       return one.entity == floor && one.normal.y > 0.99F;
+                                   });
+    };
+    move(world.handle, made, 0.0F, -0.2F, 0.0F);
+    CHECK(touched_floor());
+    const float landed = position(made).y;
+    CHECK(std::fabs(landed - 0.501F) < 0.001F);
+    for (int tick = 0; tick < 4; ++tick) {
+        CAPTURE(tick);
+        move(world.handle, made, 0.0F, 0.0F, 0.0F);
+        CHECK(touched_floor());
+        move(world.handle, made, 0.1F, 0.0F, 0.0F);
+        CHECK(touched_floor());
+        CHECK(position(made).y == landed);
+    }
+    std::array<fbe_collision_t, 8> touched{};
+    const std::int32_t count = fbe_entity_collisions(made, touched.data(), 8);
+    REQUIRE(count >= 1);
+    CHECK(touched.at(0).point.y == 0.0F);
+    // Touched where it is: the move's end.
+    CHECK(touched.at(0).time == 1.0F);
+    SECTION("but not off the ground by more than the skin") {
+        move(world.handle, made, 0.0F, 0.01F, 0.0F);
+        CHECK(!touched_floor());
+        CHECK(fbe_entity_collisions(made, nullptr, 0) == 0);
+    }
+    SECTION("nor where the World doesn't collide them") {
+        fbe_world_set_collision(world.handle, mover_group, level_group, FBE_RESPONSE_NONE);
+        move(world.handle, made, 0.0F, 0.0F, 0.0F);
+        CHECK(!touched_floor());
+    }
+}

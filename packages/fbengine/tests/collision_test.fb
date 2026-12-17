@@ -63,7 +63,14 @@ Function AMoverFallsOntoTheFloorAndStaysOnIt()
     mover.Translate(Vec3(0, -0.1, 0))
     world.Collide()
     Expect(Near(mover.Position().y, 0.501))
-    // Nothing moved: nothing touched.
+    // Nothing moved, it still rests on the floor, so it touches it, at the move's end.
+    world.Collide()
+    Local resting = mover.Collisions()
+    Expect(resting.Count == 1)
+    Expect(resting[0].Other == floor && resting[0].Time == 1.0)
+    Expect(Near(resting[0].Normal, Vec3(0, 1, 0)))
+    // Lifted off it by more than the skin, it touches nothing.
+    mover.Translate(Vec3(0, 0.01, 0))
     world.Collide()
     Expect(mover.Collisions().Count == 0)
 End Function

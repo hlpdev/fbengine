@@ -544,9 +544,10 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
     const float squash = mover.horizontal / mover.vertical;
     const auto into = [squash](vec3_t p) { return vec3_t(p.x, p.y * squash, p.z); };
     const auto out = [squash](vec3_t p) { return vec3_t(p.x, p.y / squash, p.z); };
+    // Past the move by its radius and twice the skin, for the ground it rests on.
     const float reach = length(mover.to - mover.from) +
                         std::fmax(mover.horizontal, mover.vertical) +
-                        snapshot.world->collision_skin;
+                        (2.0F * snapshot.world->collision_skin);
     gather(snapshot, mover, reach, nearby);
     const vec3_t start = into(mover.from);
     const vec3_t wanted = into(mover.to) - start;
@@ -579,6 +580,22 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
             across(start, down) > across(start, end) + tiny) {
             end = down;
             hits = std::move(stepped);
+        }
+    }
+
+    // Resting on ground it didn't move into, standing or going along it, it touches that too, at
+    // its move's end, within twice the skin of it, so it's on the ground at every collide, not
+    // only those it fell in.
+    if (std::ranges::none_of(hits,
+                             [&mover](const hit_t& hit) { return on_ground(mover, hit.normal); })) {
+        const float r = mover.horizontal;
+        hit_t under;
+        if (first_touch(nearby, end, { 0.0F, -r, 0.0F }, r, under) &&
+            on_ground(mover, under.normal) &&
+            dot(end - under.point, under.normal) <=
+                r + (2.0F * snapshot.world->collision_skin) + tiny) {
+            under.time = 1.0F;
+            hits.push_back(under);
         }
     }
 

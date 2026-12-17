@@ -194,7 +194,9 @@ Extend Entity
     End Method
 
     /// What the entity touched in its World's last Collide, as a mover, in the order it touched
-    /// them, or as what a mover touched; one whose other entity was freed since is left out.
+    /// them, or as what a mover touched; one whose other entity was freed since is left out. A
+    /// mover resting on ground, standing or walking along it, touches it at every Collide, last,
+    /// at a Time of 1, though it didn't move into it.
     @MainThread @PanicsAtCaller
     Public Method Collisions(): Collision[]
         Local entity = Live("Collisions")
