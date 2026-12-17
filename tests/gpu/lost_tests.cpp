@@ -78,6 +78,7 @@ constexpr std::string_view reaching_areas =
 /// CPU, and what they set is used as the GPU draws next. And fbe_gpu_stop, which is how a lost
 /// GPU's made again.
 constexpr std::string_view asks_nothing_names =
+    "fbe_2d_measure_text fbe_2d_text_scale "
     "fbe_environment_count fbe_environment_irradiance fbe_environment_levels "
     "fbe_environment_specular fbe_environment_table fbe_frame_count fbe_frame_delta "
     "fbe_frame_fixed_delta fbe_frame_limit fbe_frame_rate fbe_frame_set_fixed_delta "
@@ -672,7 +673,7 @@ TEST_CASE("a GPU lost for a test asks nothing of the driver, and each call refus
             CHECK(rowed.contains(name) != quiet.contains(name));
         }
     }
-    CHECK(exports == 181);
+    CHECK(exports == 183);
     CHECK(calls.size() == 54);
     CHECK(rowed.size() == 50);
     CHECK(rowed.size() + quiet.size() == exports);

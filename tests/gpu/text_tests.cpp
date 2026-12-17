@@ -564,6 +564,68 @@ TEST_CASE("text in a font is its glyphs' coverage, texel for pixel", "[gpu]") {
     stop();
 }
 
+// Text's scale and size are the target's pixels: the screen's render size over the window's, which
+// a high DPI display or a render size of its own makes more than 1, known before the GPU starts,
+// and a texture's 1; text drawn at it is as wide as it's measured.
+TEST_CASE("text's scale and size are its target's pixels, the GPU started or not", "[gpu]") {
+    REQUIRE(fbe_window_set_headless(true));
+    fbe_gpu_set_pipeline_cache("");
+    const std::uint64_t font = opened("OpenSans-Regular.ttf", 16.0F);
+    float width = 0.0F;
+    float height = 0.0F;
+    CHECK(fbe_2d_text_scale(0) == 0.0F);
+    CHECK(std::string(fbe_error()) == "there's no screen, as there's no window");
+    CHECK(!fbe_2d_measure_text(0, font, "ab", &width, &height));
+    require(fbe_window_open(32, 16, FBE_WINDOW_WINDOWED));
+    CHECK(fbe_2d_text_scale(0) == 1.0F);
+    require(fbe_gpu_set_render_size(64, 32));
+    CHECK(fbe_2d_text_scale(0) == 2.0F);
+    require(fbe_2d_measure_text(0, font, "ab", &width, &height));
+    CHECK(!fbe_gpu_started());
+    fbe_text_size_t units{};
+    require(fbe_text_measure(font, "ab", &units));
+    CHECK(std::abs(width - (units.width * 2.0F)) <= 2.0F);
+    CHECK(std::abs(height - (units.height * 2.0F)) <= 2.0F);
+    fbe::text::layout_t layout;
+    REQUIRE(fbe::text::lay_out(font, "ab", 2.0F, layout));
+    CHECK(width == layout.width);
+    CHECK(height == layout.height);
+    CHECK(!fbe_2d_measure_text(0, font, nullptr, &width, &height));
+    CHECK(std::string(fbe_error()) == "no text was given");
+    CHECK(!fbe_2d_measure_text(0, font, "ab", nullptr, &height));
+    // Drawn there, it's as wide as it was measured.
+    const fbe_2d_pen_t ink = pen(white);
+    require(fbe_2d_text(0, &ink, font, "ab", 0, 0));
+    CHECK(fbe_2d_text_scale(0) == 2.0F);
+    const fbe::golden::frame_t screen = read(fbe_gpu_screen());
+    REQUIRE(screen.width == 64);
+    std::uint32_t right = 0;
+    for (std::uint32_t y = 0; y < screen.height; ++y) {
+        for (std::uint32_t x = 0; x < screen.width; ++x) {
+            if (pixel(screen, x, y)[0] > 0) {
+                right = std::max(right, x + 1);
+            }
+        }
+    }
+    CHECK(static_cast<float>(right) > width * 0.75F);
+    CHECK(static_cast<float>(right) <= width + 2.0F);
+    // A texture's 1; one that isn't a target, and one freed, none.
+    const std::uint64_t made = target(8, 8);
+    CHECK(fbe_2d_text_scale(made) == 1.0F);
+    const std::uint64_t plain = fbe_texture_create(4, 4, FBE_TEXTURE_RGBA8, false);
+    CHECK(fbe_2d_text_scale(plain) == 0.0F);
+    CHECK(std::string(fbe_error()) == "the texture isn't a target, which draws");
+    fbe_texture_release(plain);
+    fbe_texture_release(made);
+    fbe_frame_flip(false);
+    CHECK(fbe_2d_text_scale(made) == 0.0F);
+    CHECK(std::string(fbe_error()) == "the texture was freed");
+    CHECK(fbe_text_free_font(font));
+    require(fbe_gpu_set_render_size(0, 0));
+    stop_gpu();
+    fbe_window_close();
+}
+
 // An underlined font's text has a line under each of its lines, at the font's place below the
 // baseline, as thick as it says, as long as the line's advance; the same text in the font not
 // underlined has nothing there.

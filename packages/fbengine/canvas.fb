@@ -240,6 +240,36 @@ Public Final Class Canvas
         If !drawn Then Panic(LastError())
     End Method
 
+    /// How many of its pixels a unit of a font's size is, which DrawText draws text at: the
+    /// screen's, its render size over the window's size, as a high DPI display or Screen.SetSize
+    /// makes it, 2 on a Mac's display say; a texture's, 1. A game that places text by pixels
+    /// sizes its fonts by it, or measures with MeasureText. It doesn't start the GPU; it panics
+    /// without a window, for the screen's, or for a texture that's been freed.
+    @MainThread @PanicsAtCaller
+    Public Method TextScale(): Float32
+        Local scale = fbe_2d_text_scale(Into("TextScale"))
+        If scale <= 0.0 Then Panic(LastError())
+        Return scale
+    End Method
+
+    /// The size `text` takes in `font` drawn by DrawText here, in its pixels, as its positions
+    /// are: its widest line's advance, and its lines times its line height, laid out as DrawText
+    /// lays it out at its TextScale, so it's the font's Measure times that, but for hinting.
+    /// It doesn't start the GPU; it panics as TextScale does, or for a font that was freed.
+    @MainThread @PanicsAtCaller
+    Public Method MeasureText(font: Font, text: String): Vec2
+        Local into = Into("MeasureText")
+        Local width: Float32 = 0.0
+        Local height: Float32 = 0.0
+        Local measured = False
+        Unsafe
+            measured = fbe_2d_measure_text(into, font.Handle(), text, AddressOf(width),
+                                           AddressOf(height))
+        End Unsafe
+        If !measured Then Panic(LastError())
+        Return Vec2(width, height)
+    End Method
+
     /// Prepares its target, as a game does under a loading screen, so the first draw into it with
     /// each blend, in stored values or not, doesn't wait: the pipelines 2D draws into it with are
     /// compiled on background threads, at its format and samples. With the pipeline cache empty,

@@ -141,6 +141,33 @@ bool drawable(std::uint64_t target) {
     return fbe::texture::find(handle) != nullptr;
 }
 
+/// The scale text's drawn into `target` at, without starting the GPU: a texture's 1; the screen's
+/// its render size over the window's, as it is, or as it'll be made, the render size set or the
+/// window's in pixels. 0, with fbe_error's why, for no window, or a texture that isn't a target.
+float scale_without_starting(std::uint64_t target) {
+    if (target != 0) {
+        const fbe::texture::texture_t* found = fbe::texture::find(target);
+        if (found == nullptr) {
+            return 0.0F;
+        }
+        if (!found->target) {
+            fbe::fail("the texture isn't a target, which draws");
+            return 0.0F;
+        }
+        return 1.0F;
+    }
+    if (fbe_window_width() <= 0) {
+        fbe::fail("there's no screen, as there's no window");
+        return 0.0F;
+    }
+    if (fbe_gpu_started()) {
+        return scale_of(0);
+    }
+    const std::int32_t wide =
+        fbe_gpu_render_width() != 0 ? fbe_gpu_render_width() : fbe_window_pixel_width();
+    return static_cast<float>(wide) / static_cast<float>(fbe_window_width());
+}
+
 } // namespace
 
 namespace fbe::canvas {
@@ -211,6 +238,33 @@ bool draw_text(std::uint64_t target, const fbe_2d_pen_t* pen, const fbe::text::l
 } // namespace fbe::canvas
 
 extern "C" {
+
+FBE_API float fbe_2d_text_scale(uint64_t target) {
+    return scale_without_starting(target);
+}
+
+FBE_API bool fbe_2d_measure_text(uint64_t target, uint64_t font, const char* text, float* width,
+                                 float* height) {
+    if (text == nullptr) {
+        return fbe::fail("no text was given");
+    }
+    if (width == nullptr || height == nullptr) {
+        return fbe::fail("nowhere to put the size was given");
+    }
+    const float scale = scale_without_starting(target);
+    if (scale <= 0.0F) {
+        return false;
+    }
+    // What the frame's first canvas draw does, before the atlas takes this text's glyphs.
+    fbe::canvas::trim_atlas();
+    fbe::text::layout_t layout;
+    if (!fbe::text::lay_out(font, text, scale, layout)) {
+        return false;
+    }
+    *width = layout.width;
+    *height = layout.height;
+    return true;
+}
 
 FBE_API bool fbe_2d_text(uint64_t target, const fbe_2d_pen_t* pen, uint64_t font, const char* text,
                          int32_t x, int32_t y) {

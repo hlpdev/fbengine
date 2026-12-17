@@ -50,6 +50,9 @@ Public Extern "C" Lib "fbengine_native"
                             sprite: Ptr<fbe_2d_sprite_t>, x: Float32, y: Float32): Bool
     Function fbe_2d_text(target: UInt64, pen: Ptr<fbe_2d_pen_t>, font: UInt64, text: CString,
                          x: Int32, y: Int32): Bool
+    Function fbe_2d_text_scale(target: UInt64): Float32
+    Function fbe_2d_measure_text(target: UInt64, font: UInt64, text: CString, width: Ptr<Float32>,
+                                 height: Ptr<Float32>): Bool
     Function fbe_2d_tile(target: UInt64, pen: Ptr<fbe_2d_pen_t>, texture: UInt64,
                          sprite: Ptr<fbe_2d_sprite_t>, x: Float32, y: Float32): Bool
 End Extern

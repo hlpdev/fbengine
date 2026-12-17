@@ -120,6 +120,17 @@ FBE_API bool fbe_2d_texture(uint64_t target, const fbe_2d_pen_t* pen, uint64_t t
 // pen adds. False also as laying it out is, for a font that isn't one.
 FBE_API bool fbe_2d_text(uint64_t target, const fbe_2d_pen_t* pen, uint64_t font, const char* text,
                          int32_t x, int32_t y);
+// How many of `target`'s pixels a unit of a font's size is, as fbe_2d_text draws at: the screen's
+// render size over the window's size, for 0, as the screen is or as it'll be made, without starting
+// the GPU; a texture's 1. 0, with fbe_error's why, with no window, or for a texture that isn't a
+// target.
+FBE_API float fbe_2d_text_scale(uint64_t target);
+// The size UTF-8 `text`, which ends at its first NUL, takes in `font` drawn into `target` by
+// fbe_2d_text, in its pixels, as it's laid out there: its widest line's advance, and its lines
+// times its line height. Its glyphs are rasterized for the draw as they would be by it; the GPU
+// isn't started. False as fbe_2d_text_scale is, or as laying it out is.
+FBE_API bool fbe_2d_measure_text(uint64_t target, uint64_t font, const char* text, float* width,
+                                 float* height);
 // The viewport covered with `texture` as `sprite` says, unrotated and scaled, tiles placed so one's
 // handle is at `x`, `y` (the pen's origin added), in one quad: all of a texture repeats as its
 // sampler wraps, and a part of one as the shader wraps it into the part. False also as
