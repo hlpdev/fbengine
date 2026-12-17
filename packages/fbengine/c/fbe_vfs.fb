@@ -31,4 +31,7 @@ Public Extern "C" Lib "fbengine_native"
     Function fbe_vfs_list(path: CString): Int32
     Function fbe_vfs_list_name(index: Int32): CString
     Function fbe_vfs_list_kind(index: Int32): Int32
+    Function fbe_vfs_kind_in(mount: UInt64, path: CString): Int32
+    Function fbe_vfs_read_in(mount: UInt64, path: CString): Int64
+    Function fbe_vfs_list_in(mount: UInt64, path: CString): Int32
 End Extern

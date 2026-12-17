@@ -192,6 +192,16 @@ view_t vfs_t::view() const {
     return view_t(m_mounts);
 }
 
+std::optional<view_t> vfs_t::view_of(std::uint64_t id) const {
+    const std::scoped_lock lock(m_mutex);
+    for (const view_t::mount_t& mount : *m_mounts) {
+        if (mount.id == id) {
+            return view_t(std::make_shared<const view_t::mounts_t>(view_t::mounts_t{ mount }));
+        }
+    }
+    return std::nullopt;
+}
+
 error_t too_big(std::string_view shown, std::uint64_t size) {
     return {
         .failure = failure_t::OTHER,

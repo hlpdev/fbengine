@@ -75,6 +75,13 @@ FBE_API int32_t fbe_vfs_list(const char* path);
 FBE_API const char* fbe_vfs_list_name(int32_t index);
 // What's at `index` of the last list on this thread; FBE_VFS_NONE past its end.
 FBE_API int32_t fbe_vfs_list_kind(int32_t index);
+// What fbe_vfs_kind, fbe_vfs_read, and fbe_vfs_list give, of the mount of the number `mount` alone,
+// as fbe_vfs_last_mount gave it, as if nothing else were mounted: a mod's files under it don't
+// hide its own. A mount that's been taken out fails as FBE_VFS_NOT_FOUND. fbe_vfs_read_copy,
+// fbe_vfs_list_name, and fbe_vfs_list_kind give what they found.
+FBE_API int32_t fbe_vfs_kind_in(uint64_t mount, const char* path);
+FBE_API int64_t fbe_vfs_read_in(uint64_t mount, const char* path);
+FBE_API int32_t fbe_vfs_list_in(uint64_t mount, const char* path);
 
 #ifdef __cplusplus
 }

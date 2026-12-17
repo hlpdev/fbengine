@@ -188,6 +188,8 @@ public:
 
     /// The mounts there are now.
     [[nodiscard]] view_t view() const;
+    /// The mount `mount` gave `id`, alone, as if nothing else were mounted; nullopt if it's gone.
+    [[nodiscard]] std::optional<view_t> view_of(std::uint64_t id) const;
 
     [[nodiscard]] result_t<bytes_t> read(const path_t& path,
                                          std::uint64_t most = UINT64_MAX) const {

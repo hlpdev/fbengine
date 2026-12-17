@@ -344,8 +344,9 @@ Public Final Class Assets
     /// isn't a pak (with a compressed or encrypted file, or a name that's a file's and a folder's),
     /// an encrypted pak without its key or with another, and a zip with a key, one of
     /// INVALID_DATA. Panics when `at` isn't a res:// path, or `key` is neither empty nor 32 bytes.
+    /// It gives a number for Unmount, ReadBytesIn, and EntriesIn to take this mount by.
     @MainThread @PanicsAtCaller
-    Public Static Method MountPak(at: String, file: Path, key: UInt8[] = []) Throws IOError
+    Public Static Method MountPak(at: String, file: Path, key: UInt8[] = []): UInt64 Throws IOError
         If key.Count != 0 && key.Count != PAK_KEY_SIZE
             Panic("a pak's key is {PAK_KEY_SIZE} bytes, not {key.Count}")
         End If
@@ -359,12 +360,14 @@ Public Final Class Assets
         End Unsafe
         If !mounted Then Throw MountFailed(file.Text)
         Mounted(at, Null)
+        Return fbe_vfs_last_mount()
     End Method
 
     /// Mounts `pak`, a pak in memory, as Embed gives one, at `at`, copying it, with its `key` if
-    /// it's encrypted. It throws and panics as MountPak does.
+    /// it's encrypted. It throws, panics, and gives its number as MountPak does.
     @MainThread @PanicsAtCaller
-    Public Static Method MountPakBytes(at: String, pak: UInt8[], key: UInt8[] = []) Throws IOError
+    Public Static Method MountPakBytes(at: String, pak: UInt8[],
+                                       key: UInt8[] = []): UInt64 Throws IOError
         If key.Count != 0 && key.Count != PAK_KEY_SIZE
             Panic("a pak's key is {PAK_KEY_SIZE} bytes, not {key.Count}")
         End If
@@ -381,14 +384,16 @@ Public Final Class Assets
         End Unsafe
         If !mounted Then Throw MountFailed(Null)
         Mounted(at, Null)
+        Return fbe_vfs_last_mount()
     End Method
 
     /// Mounts `files` in memory at `at`, by their paths in it, with '/' (or '\') between folders,
     /// as EmbedFolder gives them, copying them. Panics when `at` isn't a res:// path, or the files
     /// have a path that isn't a file's in a folder (empty, ending in '/', going above it, or with
-    /// a name no res:// path can have), or is a file's and a folder's too.
+    /// a name no res:// path can have), or is a file's and a folder's too. It gives its number as
+    /// MountPak does.
     @MainThread @PanicsAtCaller
-    Public Static Method MountFiles(at: String, files: Map<String, UInt8[]>)
+    Public Static Method MountFiles(at: String, files: Map<String, UInt8[]>): UInt64
         Local writer = ZipWriter()
         For file In files
             Local name = file.0.Replace("\\", "/")
@@ -404,7 +409,7 @@ Public Final Class Assets
             writer.Add(name, file.1, ZipMethod.STORE)
         End For
         Try
-            MountPakBytes(at, Try writer.Finish())
+            Return Try MountPakBytes(at, Try writer.Finish())
         Catch e As IOError
             Panic("files mounted at {at} can't be: {e.Message}")
         End Try
@@ -440,10 +445,11 @@ Public Final Class Assets
     /// built. None throws an IOError of NOT_FOUND that names them, and one that isn't a pak throws as
     /// MountPak does. With a `version`, the game's, a pak not stamped with it, by Cooker.CookFolder,
     /// throws an IOError of INVALID_DATA that says both, and isn't left mounted. With a `key`, the
-    /// game's, the pak is encrypted with it, as MountPak reads one.
+    /// game's, the pak is encrypted with it, as MountPak reads one. It gives the pak's mount's
+    /// number, as MountPak does.
     @MainThread @PanicsAtCaller
     Public Static Method MountRelease(name: String, built: String = "", version: String = "",
-                                      key: UInt8[] = []) Throws IOError
+                                      key: UInt8[] = []): UInt64 Throws IOError
         Local executable = Folders.Executable
         If executable == Null
             Throw IOError(IOErrorKind.NOT_FOUND, "the OS doesn't say where this program is", name)
@@ -463,9 +469,9 @@ Public Final Class Assets
         End If
         For pak In paks
             If File.Exists(pak)
-                Try MountPak("res://", pak, key)
+                Local mount = Try MountPak("res://", pak, key)
                 If version != "" Then Try CheckStamp(pak, version)
-                Return
+                Return mount
             End If
         End For
         Local tried = fromBuilt ? ", or {built}" : ""
@@ -510,7 +516,7 @@ Public Final Class Assets
         Return False
     End Method
 
-    /// Takes out the mount MountFolder gave the number of, whatever's been mounted over it, and gives
+    /// Takes out the mount a mount gave the number of, whatever's been mounted over it, and gives
     /// whether it was there still.
     @MainThread
     Public Static Method Unmount(mount: UInt64): Bool
@@ -530,7 +536,10 @@ Public Final Class Assets
 
     /// Lets go of what the cache has loaded from under `at`, so the next Load of it reads its file
     /// again, as what's mounted there has changed. What's held of it goes on being good, until it's
-    /// let go. Panics when `at` isn't a res:// path.
+    /// let go. A mount over `at`, or an Unmount of one, doesn't do this itself, so hot reload
+    /// carries what's loaded across a folder mounted again at its place, and a load on the workers
+    /// reads the mounts there were when it was asked for: a game that mounts a mod over what it's
+    /// loaded calls this after. Panics when `at` isn't a res:// path.
     @MainThread @PanicsAtCaller
     Public Static Method ForgetLoaded(at: String)
         Local place = Try? Normalize(at)
@@ -843,7 +852,40 @@ Public Final Class Assets
     /// res:// path one of INVALID_PATH.
     @MainThread
     Public Static Method Entries(path: String): AssetEntry[] Throws IOError
-        Local count = fbe_vfs_list(path)
+        Return Try Listed(path, fbe_vfs_list(path))
+    End Method
+
+    /// What's at `path` in the mount that gave the number `mount` alone, as KindOf finds it, as if
+    /// nothing else were mounted, so a mod's files over a base pack don't hide its own. A mount
+    /// that's been taken out throws an IOError of NOT_FOUND, as a path that isn't a res:// path
+    /// throws one of INVALID_PATH.
+    @MainThread
+    Public Static Method KindIn(mount: UInt64, path: String): FileKind? Throws IOError
+        Local kind = fbe_vfs_kind_in(mount, path)
+        If kind < 0 Then Throw Failed(path)
+        If kind == FBE_VFS_FILE Then Return FileKind.FILE
+        If kind == FBE_VFS_FOLDER Then Return FileKind.DIRECTORY
+        Return Null
+    End Method
+
+    /// The file's bytes at `path` in the mount that gave the number `mount` alone, as ReadBytes
+    /// reads them, to list or hash a base pack with a mod over it. It throws as KindIn does, and as
+    /// ReadBytes does.
+    @MainThread
+    Public Static Method ReadBytesIn(mount: UInt64, path: String): UInt8[] Throws IOError
+        Return Try Kept(path, fbe_vfs_read_in(mount, path))
+    End Method
+
+    /// What's in the folder at `path` in the mount that gave the number `mount` alone, as Entries
+    /// lists it, with a mount's own folders above it. It throws as KindIn does, and as Entries does.
+    @MainThread
+    Public Static Method EntriesIn(mount: UInt64, path: String): AssetEntry[] Throws IOError
+        Return Try Listed(path, fbe_vfs_list_in(mount, path))
+    End Method
+
+    // The entries of the folder at `path` that a list of `count` kept, or its failure.
+    @MainThread
+    Static Method Listed(path: String, count: Int32): AssetEntry[] Throws IOError
         If count < 0 Then Throw Failed(path)
         Local folder = Try Normalize(path)
         Local entries: AssetEntry[] = []

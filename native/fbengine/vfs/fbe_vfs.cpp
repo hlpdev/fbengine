@@ -126,13 +126,13 @@ bool normalize(const char* path) {
     return true;
 }
 
-int32_t kind(const char* path) {
+int32_t kind(const vfs::view_t& view, const char* path) {
     const vfs::result_t<vfs::path_t> parsed = vfs::parse(path);
     if (!parsed) {
         failed(parsed.error());
         return -1;
     }
-    const vfs::result_t<vfs::kind_t> kind = vfs::files().kind(*parsed);
+    const vfs::result_t<vfs::kind_t> kind = view.kind(*parsed);
     if (!kind) {
         failed(kind.error());
         return -1;
@@ -148,7 +148,7 @@ int32_t kind(const char* path) {
     return FBE_VFS_NONE;
 }
 
-int64_t read(const char* path, bool text) {
+int64_t read(const vfs::view_t& view, const char* path, bool text) {
     read_bytes = {};
     const vfs::result_t<vfs::path_t> parsed = vfs::parse(path);
     if (!parsed) {
@@ -157,7 +157,7 @@ int64_t read(const char* path, bool text) {
     }
     // What fb's arrays hold, Int's range.
     constexpr std::uint64_t most = std::numeric_limits<int32_t>::max();
-    vfs::result_t<vfs::bytes_t> bytes = vfs::files().read(*parsed, most);
+    vfs::result_t<vfs::bytes_t> bytes = view.read(*parsed, most);
     if (!bytes) {
         failed(bytes.error());
         return -1;
@@ -177,20 +177,30 @@ int64_t read(const char* path, bool text) {
     return static_cast<int64_t>(read_bytes.size());
 }
 
-int32_t list(const char* path) {
+int32_t list(const vfs::view_t& view, const char* path) {
     listed.clear();
     const vfs::result_t<vfs::path_t> parsed = vfs::parse(path);
     if (!parsed) {
         failed(parsed.error());
         return -1;
     }
-    vfs::result_t<std::vector<vfs::entry_t>> entries = vfs::files().list(*parsed);
+    vfs::result_t<std::vector<vfs::entry_t>> entries = view.list(*parsed);
     if (!entries) {
         failed(entries.error());
         return -1;
     }
     listed = std::move(*entries);
     return static_cast<int32_t>(listed.size());
+}
+
+// The mount of the number `mount`, alone, or none, with why, for one that's been taken out.
+std::optional<vfs::view_t> mount_view(std::uint64_t mount) {
+    std::optional<vfs::view_t> view = vfs::files().view_of(mount);
+    if (!view) {
+        last_failure = FBE_VFS_NOT_FOUND;
+        fbe::fail(std::format("mount {} has been taken out", mount));
+    }
+    return view;
 }
 
 // The 32 bytes at `key`, a game's key, or none for null.
@@ -270,7 +280,7 @@ FBE_API bool fbe_vfs_real_path(const char* path) {
 }
 
 FBE_API int32_t fbe_vfs_kind(const char* path) {
-    return guarded(-1, [&] { return kind(path); });
+    return guarded(-1, [&] { return kind(vfs::files().view(), path); });
 }
 
 FBE_API bool fbe_vfs_stamp(const char* path, int64_t* size, int64_t* written) {
@@ -294,11 +304,11 @@ FBE_API bool fbe_vfs_stamp(const char* path, int64_t* size, int64_t* written) {
 }
 
 FBE_API int64_t fbe_vfs_read(const char* path) {
-    return guarded<int64_t>(-1, [&] { return read(path, false); });
+    return guarded<int64_t>(-1, [&] { return read(vfs::files().view(), path, false); });
 }
 
 FBE_API int64_t fbe_vfs_read_text(const char* path) {
-    return guarded<int64_t>(-1, [&] { return read(path, true); });
+    return guarded<int64_t>(-1, [&] { return read(vfs::files().view(), path, true); });
 }
 
 FBE_API void fbe_vfs_read_copy(uint8_t* into) {
@@ -307,7 +317,30 @@ FBE_API void fbe_vfs_read_copy(uint8_t* into) {
 }
 
 FBE_API int32_t fbe_vfs_list(const char* path) {
-    return guarded(-1, [&] { return list(path); });
+    return guarded(-1, [&] { return list(vfs::files().view(), path); });
+}
+
+FBE_API int32_t fbe_vfs_kind_in(uint64_t mount, const char* path) {
+    return guarded(-1, [&] {
+        const std::optional<vfs::view_t> view = mount_view(mount);
+        return view ? kind(*view, path) : -1;
+    });
+}
+
+FBE_API int64_t fbe_vfs_read_in(uint64_t mount, const char* path) {
+    return guarded<int64_t>(-1, [&] {
+        read_bytes = {};
+        const std::optional<vfs::view_t> view = mount_view(mount);
+        return view ? read(*view, path, false) : -1;
+    });
+}
+
+FBE_API int32_t fbe_vfs_list_in(uint64_t mount, const char* path) {
+    return guarded(-1, [&] {
+        listed.clear();
+        const std::optional<vfs::view_t> view = mount_view(mount);
+        return view ? list(*view, path) : -1;
+    });
 }
 
 FBE_API const char* fbe_vfs_list_name(int32_t index) {

@@ -6,6 +6,7 @@ Import std.compress
 Import std.core
 Import std.io
 Import std.test
+Import std.text
 Import fbengine
 
 Function Pak(files: Map<String, String>,
@@ -174,4 +175,40 @@ Function AMountsTakenOutByItsNumberWhateversOverIt() Throws IOError
     Expect(Assets.Unmount(second))
     Expect(!Assets.Exists("res://test-numbered/said.txt"))
     Expect(!Assets.Unmount("res://test-numbered"))
+End Function
+
+// A base pack's own files, with a mod's over it: read, listed, and hashed as if the mod weren't
+// there, while what's mounted reads the mod's.
+@Test
+Function OneMountsOwnFilesReadAsIfNothingElseWere() Throws IOError
+    Local base = Assets.MountFiles("res://test-own",
+                                   {"a.txt": "base a".Bytes, "sub/b.txt": "base b".Bytes})
+    Local mod = Try Assets.MountPakBytes("res://test-own",
+                                         Try Pak({"A.txt": "mod a", "c.txt": "c"}))
+    Local scripts = Assets.MountFiles("res://test-own/sub/scripts", {"d.txt": "d".Bytes})
+    Defer Assets.Unmount(scripts)
+    Expect(base != mod && mod != scripts)
+    Expect((Try Assets.ReadText("res://test-own/a.txt")) == "mod a")
+    Expect(String.FromUtf8(Try Assets.ReadBytesIn(base, "res://test-own/a.txt")) == "base a")
+    Expect(String.FromUtf8(Try Assets.ReadBytesIn(mod, "res://Test-Own/a.TXT")) == "mod a")
+    Expect(Names(Try Assets.Entries("res://test-own")) == "A.txt c.txt sub/ ")
+    Expect(Names(Try Assets.EntriesIn(base, "res://test-own")) == "a.txt sub/ ")
+    Expect(Names(Try Assets.EntriesIn(base, "res://test-own/sub")) == "b.txt ")
+    Expect(Names(Try Assets.EntriesIn(scripts, "res://test-own")) == "sub/ ")
+    Expect((Try Assets.KindIn(base, "res://test-own/c.txt")) == Null)
+    Expect((Try Assets.KindIn(mod, "res://test-own/c.txt")) == FileKind.FILE)
+    Expect((Try Assets.KindIn(base, "res://test-own/sub")) == FileKind.DIRECTORY)
+    Expect(ExpectThrows<IOError>(Assets.ReadBytesIn(base, "res://test-own/c.txt"))?.Kind ==
+           IOErrorKind.NOT_FOUND)
+    Expect(ExpectThrows<IOError>(Assets.EntriesIn(base, "not a path"))?.Kind ==
+           IOErrorKind.INVALID_PATH)
+    // Taken out, it's not found, whatever was read of it.
+    Expect(Assets.Unmount(base))
+    Expect(ExpectThrows<IOError>(Assets.ReadBytesIn(base, "res://test-own/a.txt"))?.Kind ==
+           IOErrorKind.NOT_FOUND)
+    Expect(ExpectThrows<IOError>(Assets.KindIn(base, "res://test-own"))?.Kind ==
+           IOErrorKind.NOT_FOUND)
+    Expect(ExpectThrows<IOError>(Assets.EntriesIn(base, "res://test-own"))?.Kind ==
+           IOErrorKind.NOT_FOUND)
+    Expect(Assets.Unmount(mod))
 End Function
