@@ -89,6 +89,48 @@ Function AMeshIsInViewUnlessItsWholeBoxIsOutsideOnePlane()
     Expect(camera.InView(AABB(Vec3(-100, -1, -6), Vec3(100, 1, -5))))
 End Function
 
+// An eye with no camera sees as a camera of its place, turn, and shape would, any World's.
+@Test
+Function AnEyeSeesAsACameraThereWould()
+    Local world = Fresh()
+    Defer world.Free()
+    Local camera = Looking()
+    camera.SetFieldOfView(Deg(74))
+    camera.SetPosition(Vec3(1, 2, 3))
+    camera.Turn(Deg(10), Deg(40), Deg(5))
+    Local eye = Eye(camera.Position(), camera.Rotation(), Deg(74), 16.0 / 9.0, 0.1, 50)
+    Local cube = Mesh(Geometry.Cube())
+    cube.SetScale(Vec3(1, 1, 4))
+    Local sprite = Sprite()
+    Local pivot = Pivot()
+    Local seen = 0
+    For x = -12 To 12 Step 3
+        For z = -12 To 12 Step 3
+            Local at = Vec3(x As Float32, 1, z As Float32)
+            Expect(eye.InView(at) == camera.InView(at))
+            Local box = AABB(at, at + Vec3(0.5, 0.5, 0.5))
+            Expect(eye.InView(box) == camera.InView(box))
+            For each In [cube As Entity, sprite, pivot]
+                each.SetPosition(at)
+                Expect(eye.InView(each) == camera.InView(each))
+            End For
+            If eye.InView(at) Then seen += 1
+        End For
+    End For
+    Expect(seen > 5 && seen < 81)
+    // Its rotation needn't be of length 1, and an entity of another World is in its view.
+    Local turn = eye.Rotation
+    Local twice = Eye(eye.Position, Quat(turn.x * 2, turn.y * 2, turn.z * 2, turn.w * 2), Deg(74),
+                      16.0 / 9.0, 0.1, 50)
+    Local other = World()
+    Defer other.Free()
+    World.SetCurrent(other)
+    Local there = Pivot()
+    there.SetPosition(camera.Position() + camera.Rotation() * Vec3(0, 0, -5))
+    Expect(twice.InView(there) && !camera.InView(there))
+    World.SetCurrent(world)
+End Function
+
 @Test
 Function BoundsAreTheWorldsBoxAroundAnEntity()
     Local world = Fresh()

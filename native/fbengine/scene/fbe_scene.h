@@ -1165,6 +1165,25 @@ FBE_API int32_t fbe_camera_point_in_view(uint64_t camera, float target_width, fl
                                          float x, float y, float z);
 FBE_API int32_t fbe_camera_box_in_view(uint64_t camera, float target_width, float target_height,
                                        const fbe_aabb_t* box);
+
+// A view with no camera, as a server has of a player's: where the eye is, how it's turned, looking
+// down its -z, its field of view from the bottom of its view to the top, in radians, over 0 and
+// under pi, its width over its height, and its near and far, 0 < near < far.
+typedef struct fbe_eye_t {
+    fbe_vec3_t position;
+    fbe_quat_t rotation;
+    float field_of_view;
+    float aspect;
+    float nearest;
+    float farthest;
+} fbe_eye_t;
+
+// Whether an eye might see an entity, a point, or a box, as a perspective camera there would, in
+// whatever World the entity is: 1 in view, 0 not, -1 for a freed entity or an eye that isn't
+// sound, which fbe_error says of. Its rotation needn't be of length 1.
+FBE_API int32_t fbe_eye_entity_in_view(const fbe_eye_t* eye, uint64_t entity);
+FBE_API int32_t fbe_eye_point_in_view(const fbe_eye_t* eye, float x, float y, float z);
+FBE_API int32_t fbe_eye_box_in_view(const fbe_eye_t* eye, const fbe_aabb_t* box);
 // The box in the world around an entity: a mesh's geometry's, turned and scaled with it, or its
 // position, as a box of no size.
 FBE_API bool fbe_entity_bounds(uint64_t entity, fbe_aabb_t* bounds);

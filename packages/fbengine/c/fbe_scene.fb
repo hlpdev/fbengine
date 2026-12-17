@@ -192,6 +192,15 @@ End Struct
     Public Field age: Float32
 End Struct
 
+@CLayout Public Struct fbe_eye_t
+    Public Field position: fbe_vec3_t
+    Public Field rotation: fbe_quat_t
+    Public Field field_of_view: Float32
+    Public Field aspect: Float32
+    Public Field nearest: Float32
+    Public Field farthest: Float32
+End Struct
+
 Public Extern "C" Lib "fbengine_native"
     Function fbe_scene_live(what: Int32): Int64
     Function fbe_world_create(): UInt64
@@ -595,6 +604,9 @@ Public Extern "C" Lib "fbengine_native"
                                       x: Float32, y: Float32, z: Float32): Int32
     Function fbe_camera_box_in_view(camera: UInt64, target_width: Float32, target_height: Float32,
                                     box: Ptr<fbe_aabb_t>): Int32
+    Function fbe_eye_entity_in_view(eye: Ptr<fbe_eye_t>, entity: UInt64): Int32
+    Function fbe_eye_point_in_view(eye: Ptr<fbe_eye_t>, x: Float32, y: Float32, z: Float32): Int32
+    Function fbe_eye_box_in_view(eye: Ptr<fbe_eye_t>, box: Ptr<fbe_aabb_t>): Int32
     Function fbe_entity_bounds(entity: UInt64, bounds: Ptr<fbe_aabb_t>): Bool
     Function fbe_entity_set_blocks_sight(entity: UInt64, blocks: Bool): Bool
     Function fbe_entity_set_casts_shadows(entity: UInt64, casts: Bool): Bool

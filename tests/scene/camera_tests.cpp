@@ -6,6 +6,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -129,4 +130,47 @@ TEST_CASE("a field of view or height too small to project is refused", "[scene]"
     CHECK_FALSE(fbe_camera_set_orthographic_height(made, 1e-45F));
     CHECK(fbe_camera_set_field_of_view(made, 1e-6F));
     CHECK(fbe_camera_set_orthographic_height(made, 1e-6F));
+}
+
+// An eye with no camera: a sound one sees down its -z; one that isn't is refused, saying why.
+TEST_CASE("an eye sees down its -z, and one that isn't sound is refused", "[scene]") {
+    const test_world_t world;
+    fbe_eye_t eye{
+        .position = {},
+        .rotation = { .x = 0.0F, .y = 0.0F, .z = 0.0F, .w = 1.0F },
+        .field_of_view = 1.0F,
+        .aspect = 1.0F,
+        .nearest = 0.1F,
+        .farthest = 50.0F,
+    };
+    CHECK(fbe_eye_point_in_view(&eye, 0.0F, 0.0F, -5.0F) == 1);
+    CHECK(fbe_eye_point_in_view(&eye, 0.0F, 0.0F, 5.0F) == 0);
+    const fbe_aabb_t box{
+        .min = { .x = -1.0F, .y = -1.0F, .z = -60.0F },
+        .max = { .x = 1.0F, .y = 1.0F, .z = -55.0F },
+    };
+    CHECK(fbe_eye_box_in_view(&eye, &box) == 0);
+    CHECK(fbe_eye_entity_in_view(&eye, 0) == -1);
+    const std::uint64_t pivot = fbe_entity_create(world.handle, 0, FBE_ENTITY_PIVOT);
+    REQUIRE(fbe_entity_set_position(pivot, 0.0F, 0.0F, -5.0F, FBE_SPACE_WORLD));
+    CHECK(fbe_eye_entity_in_view(&eye, pivot) == 1);
+    const auto refused = [&eye](std::string_view saying) {
+        CHECK(fbe_eye_point_in_view(&eye, 0.0F, 0.0F, -5.0F) == -1);
+        CHECK(std::string_view(fbe_error()).contains(saying));
+    };
+    eye.rotation.w = 0.0F;
+    refused("rotation");
+    eye.rotation.w = 2.0F;
+    CHECK(fbe_eye_point_in_view(&eye, 0.0F, 0.0F, -5.0F) == 1);
+    eye.position.x = std::numeric_limits<float>::infinity();
+    refused("place");
+    eye.position.x = 0.0F;
+    eye.field_of_view = 3.2F;
+    refused("field of view");
+    eye.field_of_view = 1.0F;
+    eye.aspect = 0.0F;
+    refused("width over its height");
+    eye.aspect = 1.0F;
+    eye.nearest = 50.0F;
+    refused("near and far");
 }

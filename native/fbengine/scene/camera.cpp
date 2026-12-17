@@ -140,6 +140,95 @@ bool in_view(const camera_t& camera, const view_t& view, const vec3_t* points, s
     return in_frustum(frustum_of(camera, view), points, count);
 }
 
+std::array<vec3_t, 8> box_corners(vec3_t min, vec3_t max) {
+    std::array<vec3_t, 8> corners;
+    for (std::size_t corner = 0; corner < 8; ++corner) {
+        corners[corner] =
+            vec3_t((corner & 1U) != 0 ? max.x : min.x, (corner & 2U) != 0 ? max.y : min.y,
+                   (corner & 4U) != 0 ? max.z : min.z);
+    }
+    return corners;
+}
+
+std::int32_t entity_in_view(const camera_t& camera, const view_t& view, std::uint32_t slot) {
+    const scene_t& s = scene();
+    update_world(slot);
+    const mat4_t& m = s.entities.world_matrix[slot];
+    const std::int32_t kind = s.entities.kind[slot];
+    if (kind == FBE_ENTITY_PLANE) {
+        const vec3_t up = transform_normal(m, vec3_t(0.0F, 1.0F, 0.0F));
+        return plane_in_view(camera, view, m.axis(3), up) ? 1 : 0;
+    }
+    vec3_t min;
+    vec3_t max;
+    if (kind == FBE_ENTITY_INSTANCES || kind == FBE_ENTITY_PARTICLES) {
+        fbe_aabb_t box{};
+        if (!fbe_entity_bounds(s.entities.slots.handle(slot), &box)) {
+            return -1;
+        }
+        min = vec3_t(box.min.x, box.min.y, box.min.z);
+        max = vec3_t(box.max.x, box.max.y, box.max.z);
+    } else if (kind == FBE_ENTITY_SPRITE) {
+        // A sprite's quad stays in its box however it turns.
+        sprite_bounds(slot, min, max);
+    } else if (kind == FBE_ENTITY_TERRAIN) {
+        // A terrain's grid is in its own box.
+        vec3_t local_min;
+        vec3_t local_max;
+        terrain_bounds(s.terrains[s.entities.component[slot]], local_min, local_max);
+        world_box(slot, local_min, local_max, min, max);
+    } else if (kind != FBE_ENTITY_MESH || s.meshes[s.entities.component[slot]].geometry == none) {
+        const vec3_t at = m.axis(3);
+        return in_view(camera, view, &at, 1) ? 1 : 0;
+    } else {
+        // The box's corners turned and scaled with the mesh, not the box around them.
+        const std::uint32_t geometry = s.meshes[s.entities.component[slot]].geometry;
+        geometry_bounds(geometry, min, max);
+        fbe::anim::grow_by_targets(geometry, fbe::anim::morph_weights(slot, 1.0F), min, max);
+        std::array<vec3_t, 8> corners = box_corners(min, max);
+        for (vec3_t& corner : corners) {
+            corner = transform_point(m, corner);
+        }
+        return in_view(camera, view, corners.data(), corners.size()) ? 1 : 0;
+    }
+    const std::array<vec3_t, 8> corners = box_corners(min, max);
+    return in_view(camera, view, corners.data(), corners.size()) ? 1 : 0;
+}
+
+bool eye_view(const fbe_eye_t* eye, camera_t& camera, view_t& view) {
+    const auto finite = [](fbe_vec3_t v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    const fbe_quat_t& turn = eye->rotation;
+    const float size =
+        std::sqrt((turn.x * turn.x) + (turn.y * turn.y) + (turn.z * turn.z) + (turn.w * turn.w));
+    if (!finite(eye->position) || !std::isfinite(size) || size < 1e-6F) {
+        return fail("an eye's place is finite, and its rotation finite and not 0");
+    }
+    // Written so a NaN fails each.
+    if (!(eye->field_of_view > 0.0F) || !(eye->field_of_view < std::numbers::pi_v<float>)) {
+        return fail(std::format("an eye's field of view is over 0 and under pi, not {}",
+                                eye->field_of_view));
+    }
+    if (!(eye->aspect > 0.0F) || !std::isfinite(eye->aspect)) {
+        return fail(std::format("an eye's width over its height is over 0, not {}", eye->aspect));
+    }
+    if (!valid_range(eye->nearest, eye->farthest)) {
+        return fail(std::format("an eye's near and far are 0 < near < far, finite, not {} and {}",
+                                eye->nearest, eye->farthest));
+    }
+    camera.projection = FBE_PROJECTION_PERSPECTIVE;
+    camera.field_of_view = eye->field_of_view;
+    camera.nearest = eye->nearest;
+    camera.farthest = eye->farthest;
+    view.width = eye->aspect;
+    view.height = 1.0F;
+    view.sized = true;
+    view.position = vec3_t(eye->position.x, eye->position.y, eye->position.z);
+    view.rotation = quat_t(turn.x / size, turn.y / size, turn.z / size, turn.w / size);
+    return true;
+}
+
 std::uint32_t lod_for(std::uint32_t geometry, vec3_t center, float radius, const camera_t& camera,
                       vec3_t eye, float half_height) {
     return lod_at(geometry, length(center - eye), radius, camera, half_height);
@@ -693,61 +782,39 @@ FBE_API int32_t fbe_camera_entity_in_view(uint64_t camera, float target_width, f
     if (s.entities.world[slot] != s.entities.world[found->entity]) {
         return 0;
     }
-    fbe::scene::update_world(slot);
-    const fbe::scene::mat4_t& m = s.entities.world_matrix[slot];
-    if (s.entities.kind[slot] == FBE_ENTITY_PLANE) {
-        const fbe::scene::vec3_t up =
-            fbe::scene::transform_normal(m, fbe::scene::vec3_t(0.0F, 1.0F, 0.0F));
-        return fbe::scene::plane_in_view(*found, view, m.axis(3), up) ? 1 : 0;
+    return fbe::scene::entity_in_view(*found, view, slot);
+}
+
+FBE_API int32_t fbe_eye_entity_in_view(const fbe_eye_t* eye, uint64_t entity) {
+    camera_t camera;
+    fbe::scene::view_t view;
+    if (!fbe::scene::eye_view(eye, camera, view)) {
+        return -1;
     }
-    if (s.entities.kind[slot] == FBE_ENTITY_INSTANCES ||
-        s.entities.kind[slot] == FBE_ENTITY_PARTICLES) {
-        fbe_aabb_t box{};
-        if (!fbe_entity_bounds(entity, &box)) {
-            return -1;
-        }
-        return fbe_camera_box_in_view(camera, target_width, target_height, &box);
+    const std::uint32_t slot = fbe::scene::entity_slot(entity);
+    return slot == fbe::scene::none ? -1 : fbe::scene::entity_in_view(camera, view, slot);
+}
+
+FBE_API int32_t fbe_eye_point_in_view(const fbe_eye_t* eye, float x, float y, float z) {
+    camera_t camera;
+    fbe::scene::view_t view;
+    if (!fbe::scene::eye_view(eye, camera, view)) {
+        return -1;
     }
-    if (s.entities.kind[slot] == FBE_ENTITY_SPRITE || s.entities.kind[slot] == FBE_ENTITY_TERRAIN) {
-        // A sprite's quad stays in its box however it turns; a terrain's grid is in its own.
-        fbe::scene::vec3_t min;
-        fbe::scene::vec3_t max;
-        if (s.entities.kind[slot] == FBE_ENTITY_SPRITE) {
-            fbe::scene::sprite_bounds(slot, min, max);
-        } else {
-            fbe::scene::vec3_t local_min;
-            fbe::scene::vec3_t local_max;
-            fbe::scene::terrain_bounds(s.terrains[s.entities.component[slot]], local_min,
-                                       local_max);
-            fbe::scene::world_box(slot, local_min, local_max, min, max);
-        }
-        std::array<fbe::scene::vec3_t, 8> corners;
-        for (std::size_t corner = 0; corner < 8; ++corner) {
-            corners[corner] = fbe::scene::vec3_t((corner & 1U) != 0 ? max.x : min.x,
-                                                 (corner & 2U) != 0 ? max.y : min.y,
-                                                 (corner & 4U) != 0 ? max.z : min.z);
-        }
-        return fbe::scene::in_view(*found, view, corners.data(), corners.size()) ? 1 : 0;
+    const fbe::scene::vec3_t point(x, y, z);
+    return fbe::scene::in_view(camera, view, &point, 1) ? 1 : 0;
+}
+
+FBE_API int32_t fbe_eye_box_in_view(const fbe_eye_t* eye, const fbe_aabb_t* box) {
+    camera_t camera;
+    fbe::scene::view_t view;
+    if (!fbe::scene::eye_view(eye, camera, view)) {
+        return -1;
     }
-    if (s.entities.kind[slot] != FBE_ENTITY_MESH ||
-        s.meshes[s.entities.component[slot]].geometry == fbe::scene::none) {
-        const fbe::scene::vec3_t at = m.axis(3);
-        return fbe::scene::in_view(*found, view, &at, 1) ? 1 : 0;
-    }
-    // The box's corners turned and scaled with the mesh, not the box around them.
-    fbe::scene::vec3_t min;
-    fbe::scene::vec3_t max;
-    const std::uint32_t geometry = s.meshes[s.entities.component[slot]].geometry;
-    fbe::scene::geometry_bounds(geometry, min, max);
-    fbe::anim::grow_by_targets(geometry, fbe::anim::morph_weights(slot, 1.0F), min, max);
-    std::array<fbe::scene::vec3_t, 8> corners;
-    for (std::size_t corner = 0; corner < 8; ++corner) {
-        const fbe::scene::vec3_t local((corner & 1U) != 0 ? max.x : min.x,
-                                       (corner & 2U) != 0 ? max.y : min.y,
-                                       (corner & 4U) != 0 ? max.z : min.z);
-        corners[corner] = fbe::scene::transform_point(m, local);
-    }
-    return fbe::scene::in_view(*found, view, corners.data(), corners.size()) ? 1 : 0;
+    const std::array<fbe::scene::vec3_t, 8> corners =
+        fbe::scene::box_corners(fbe::scene::vec3_t(box->min.x, box->min.y, box->min.z),
+                                fbe::scene::vec3_t(box->max.x, box->max.y, box->max.z));
+    return fbe::scene::in_view(camera, view, corners.data(), corners.size()) ? 1 : 0;
 }
 
 FBE_API int32_t fbe_camera_unproject(uint64_t camera, float target_width, float target_height,

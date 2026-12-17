@@ -50,6 +50,86 @@ Extend Camera
     End Method
 End Extend
 
+/// A view with no Camera, as a server has of a player's: whether things might be in it, as a
+/// perspective Camera there would have them, by the six planes of its frustum, so only its view
+/// counts, as Camera's InView has it. It looks down its -z, as a camera does, and sees an entity of
+/// any World. Each InView panics for an eye that isn't sound: a place or rotation that isn't
+/// finite, a rotation of 0, a field of view outside 0 to Pi, a shape of 0 or less, or not
+/// 0 < Near < Far.
+Public Struct Eye
+    /// Where it is in the world.
+    Public Field Position: Vec3
+    /// How it's turned, which needn't be of length 1.
+    Public Field Rotation: Quat
+    /// The angle from the bottom of its view to its top, in radians, as a camera's.
+    Public Field FieldOfView: Float32
+    /// Its view's width over its height.
+    Public Field Aspect: Float32
+    /// How near and how far it sees.
+    Public Field Near: Float32
+    Public Field Far: Float32
+
+    /// An eye at `position`, turned by `rotation`, with a camera's field of view, near, and far,
+    /// and a 16 by 9 view, unless they're given.
+    Public New(position: Vec3, rotation: Quat, fieldOfView: Float32 = 1.0471976,
+               aspect: Float32 = 16.0 / 9.0, near: Float32 = 0.1, far: Float32 = 1000.0)
+        Position = position
+        Rotation = rotation
+        FieldOfView = fieldOfView
+        Aspect = aspect
+        Near = near
+        Far = far
+    End New
+
+    /// Whether it might see `entity`, as a Camera's InView has it.
+    @MainThread @PanicsAtCaller
+    Public Method InView(entity: Entity): Bool
+        Local handle = entity.Live("InView")
+        Local eye = Native()
+        Local seen = 0
+        Unsafe
+            seen = fbe_eye_entity_in_view(AddressOf(eye), handle)
+        End Unsafe
+        Return Sound(seen)
+    End Method
+
+    /// Whether a point in the world is in its view.
+    @MainThread @PanicsAtCaller
+    Public Method InView(point: Vec3): Bool
+        Local eye = Native()
+        Local seen = 0
+        Unsafe
+            seen = fbe_eye_point_in_view(AddressOf(eye), point.x, point.y, point.z)
+        End Unsafe
+        Return Sound(seen)
+    End Method
+
+    /// Whether it might see some of a box in the world.
+    @MainThread @PanicsAtCaller
+    Public Method InView(box: AABB): Bool
+        Local eye = Native()
+        Local within = fbe_aabb_t(fbe_vec3_t(box.Min.x, box.Min.y, box.Min.z),
+                                  fbe_vec3_t(box.Max.x, box.Max.y, box.Max.z))
+        Local seen = 0
+        Unsafe
+            seen = fbe_eye_box_in_view(AddressOf(eye), AddressOf(within))
+        End Unsafe
+        Return Sound(seen)
+    End Method
+
+    Method Native(): fbe_eye_t
+        Return fbe_eye_t(fbe_vec3_t(Position.x, Position.y, Position.z),
+                         fbe_quat_t(Rotation.x, Rotation.y, Rotation.z, Rotation.w), FieldOfView,
+                         Aspect, Near, Far)
+    End Method
+
+    @PanicsAtCaller
+    Method Sound(seen: Int32): Bool
+        If seen < 0 Then Panic("Eye.InView: {LastError()}")
+        Return seen == 1
+    End Method
+End Struct
+
 /// Entities' boxes, and what they can see.
 Extend Entity
     /// The box in the world around the entity: a Mesh's geometry's, turned and scaled with it, or

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace fbe::scene {
 
@@ -55,6 +56,17 @@ bool in_view(const camera_t& camera, const view_t& view, const vec3_t* points, s
 /// Whether a camera might see any of a plane through `place` facing `normal`, from above: false
 /// only when its whole view is under it.
 bool plane_in_view(const camera_t& camera, const view_t& view, vec3_t place, vec3_t normal);
+
+/// A box's eight corners.
+std::array<vec3_t, 8> box_corners(vec3_t min, vec3_t max);
+
+/// Whether a camera might see an entity, whatever World it's in, as fbe_camera_entity_in_view
+/// says: 1, 0, or -1.
+std::int32_t entity_in_view(const camera_t& camera, const view_t& view, std::uint32_t slot);
+
+/// A perspective camera and its view as an eye has them, or false with fbe_error saying what of
+/// the eye is wrong.
+bool eye_view(const fbe_eye_t* eye, camera_t& camera, view_t& view);
 
 /// The camera's projection as the engine draws with it: Vulkan's clip space, y down, and depth
 /// reversed, 1 at its near plane and 0 at its far one.
