@@ -189,19 +189,6 @@ if(FBENGINE_FB_TESTS)
                            "FBENGINE_FAKE_SLANGC=$<TARGET_FILE:fbengine_fake_slangc>;FBENGINE_WRONG_SLANGC=$<TARGET_FILE:fbengine_wrong_slangc>;FBENGINE_FAKE_SLANGC_LOG=${CMAKE_CURRENT_BINARY_DIR}/fake_slangc.log;FBENGINE_FAKE_SLANGC_SPV=${CMAKE_CURRENT_BINARY_DIR}/test_shaders/game_shader.spv;FBENGINE_SLANGC=${FBENGINE_SLANGC};SDL_VIDEO_DRIVER=offscreen;FBENGINE_TEST_FONTS=${harfbuzz_SOURCE_DIR}/test/api/fonts;FBENGINE_OWN_TEST_FONTS=${CMAKE_CURRENT_SOURCE_DIR}/fonts;FBENGINE_PACKAGES=${PROJECT_SOURCE_DIR}/packages")
     endif()
   endforeach()
-  # A pass and a material's shader cooked as a game's are, at test time, so they're always this
-  # build's, for the editor's tests, which can't cook, as it doesn't depend on fbengine_tools.
-  set(fbengine_cooked_shaders "${CMAKE_CURRENT_BINARY_DIR}/cooked_shaders")
-  add_test(NAME tools.cooked_shaders
-           COMMAND "${FBENGINE_FB}" --color never run "${CMAKE_CURRENT_SOURCE_DIR}/cooked_shaders"
-                   -- "${CMAKE_CURRENT_SOURCE_DIR}/cooked_shaders" "${fbengine_cooked_shaders}")
-  set_tests_properties(tools.cooked_shaders PROPERTIES FIXTURES_SETUP cooked_shaders TIMEOUT 300
-                       ENVIRONMENT "FBENGINE_SLANGC=${FBENGINE_SLANGC};FBENGINE_PACKAGES=${PROJECT_SOURCE_DIR}/packages"
-                       PASS_REGULAR_EXPRESSION "\ncooked 2 shaders\r?\n$")
-  set_tests_properties(fbengine_editor.package PROPERTIES FIXTURES_REQUIRED cooked_shaders)
-  # FB, the fb the tests run with, which the soak builds and plays a game with each round.
-  set_property(TEST fbengine_editor.package APPEND PROPERTY ENVIRONMENT
-               "FBENGINE_COOKED_SHADERS=${fbengine_cooked_shaders}" "FB=${FBENGINE_FB}")
 
   # A program that ends with the GPU going, each way it can, and has to end: Windows' ending a process
   # with it going seems to have waited for good on CI. An end of its own stops the GPU first, and says
@@ -309,18 +296,6 @@ if(FBENGINE_FB_TESTS)
     add_test(NAME tools.check_publish_test
              COMMAND "${FBENGINE_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/check_publish_test.py")
     set_tests_properties(tools.check_publish_test PROPERTIES PASS_REGULAR_EXPRESSION "cases hold")
-    # The editor packed for this target as publish.yml packs it for the release: its program by
-    # this OS's name, its DLLs, and the notices of what fb build bundled and of each DLL's package.
-    add_test(NAME tools.pack_editor
-             COMMAND "${FBENGINE_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/pack_editor.py" "${FBENGINE_FB}"
-                     "${FBENGINE_VERSION}" "${FBENGINE_TARGET}" "${CMAKE_CURRENT_BINARY_DIR}/packed_editor"
-                     "${PROJECT_SOURCE_DIR}")
-    set_tests_properties(tools.pack_editor PROPERTIES
-                         PASS_REGULAR_EXPRESSION "packed the editor, its DLLs, and the notices"
-                         TIMEOUT 900)
-    add_test(NAME tools.pack_editor_test
-             COMMAND "${FBENGINE_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/pack_editor_test.py")
-    set_tests_properties(tools.pack_editor_test PROPERTIES PASS_REGULAR_EXPRESSION "cases hold")
   endif()
   add_test(NAME models.golden
            COMMAND fbengine_gpu_tests "the sample models' frames match their golden images")
@@ -2109,54 +2084,6 @@ if(FBENGINE_FB_TESTS)
   endif()
 endif()
 
-# What fbengine_editor panics for, each by a run of its panics/main.fb, which says it.
-if(FBENGINE_FB_TESTS)
-  # Its panes against their golden images, its --save saving them first; and its --watch.
-  add_test(NAME editor.frames
-           COMMAND "${FBENGINE_FB}" --color never run "${PROJECT_SOURCE_DIR}/packages/fbengine_editor"
-                   -- --save "${PROJECT_BINARY_DIR}/example-frames/editor")
-  set_tests_properties(editor.frames PROPERTIES
-                       ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;${fbengine_vulkan_environment}"
-                       FIXTURES_SETUP editor_frames TIMEOUT 300
-                       PASS_REGULAR_EXPRESSION "\nsaved\r?\n$"
-                       SKIP_REGULAR_EXPRESSION "no GPU here")
-  add_test(NAME editor.golden
-           COMMAND fbengine_gpu_tests "the editor's frames match their golden images")
-  set_tests_properties(editor.golden PROPERTIES
-                       LABELS "gpu;golden" FIXTURES_REQUIRED editor_frames
-                       ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;${fbengine_vulkan_environment}")
-  if(fbengine_test_dll_paths)
-    set_property(TEST editor.golden PROPERTY ENVIRONMENT_MODIFICATION
-                 "PATH=path_list_prepend:${fbengine_test_dll_paths}")
-  endif()
-  set(fbengine_editor_folder "${PROJECT_SOURCE_DIR}/packages/fbengine_editor")
-  fbengine_add_watched(editor.watch "${fbengine_editor_folder}" "" "\nwatched 40 frames\r?\n$")
-  fbengine_add_watched(editor.watch_escape "${fbengine_editor_folder}" "--press-at;1"
-                       "\nwatched 2 frames\r?\n$")
-  fbengine_add_watched(editor.watch_close "${fbengine_editor_folder}" "--close-at;1"
-                       "\nwatched 2 frames\r?\n$")
-  foreach(case IN ITEMS "mark-in-an-edit;History.MarkSaved: an edit can't make another"
-                        "end-group-in-an-edit;History.EndGroup: an edit can't make another"
-                        "move-nan;Dock.Move: a share is a number"
-                        "history-none;History: it keeps more than 0 edits"
-                        "commit-in-an-edit;History.Commit: an edit can't make another"
-                        "undo-in-a-group;History.Undo: a group's begun"
-                        "redo-in-a-group;History.Redo: a group's begun"
-                        "end-no-group;History.EndGroup: no group's begun"
-                        "command-twice;Commands.Add: there's a command a already"
-                        "command-unknown;Commands.Run: there's no command a"
-                        "pane-twice;Dock.AddPane: there's a pane a already"
-                        "show-unknown;Dock.Show: there's no pane b"
-                        "activate-no-tab;Dock.Activate: a has no tab"
-                        "menu-entry-unknown;a menu's entry a isn't a command")
-    list(GET case 0 name)
-    list(GET case 1 said)
-    add_test(NAME editor.panics.${name}
-             COMMAND "${FBENGINE_FB}" --color never run
-                     "${PROJECT_SOURCE_DIR}/packages/fbengine_editor/panics/main.fb" -- ${name})
-    set_tests_properties(editor.panics.${name} PROPERTIES PASS_REGULAR_EXPRESSION "panic: ${said}" TIMEOUT 60)
-  endforeach()
-endif()
 # text's atlas and layouts, as the canvas reads them, from its sources and core's, on HarfBuzz's
 # test fonts.
 file(GLOB fbengine_text_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/native/fbengine/text/*.cpp")

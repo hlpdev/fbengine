@@ -5,9 +5,6 @@ name: Publish
 # It runs by hand, on the tag v<version>: `gh workflow run publish.yml --ref v0.1.0 -f
 # registry=staging`. Each target's DLLs are built first (native.yml), into the packages' target
 # archives; then fb's release adds each package from the registry, on each target, and runs it.
-# fbengine_editor is a program, which the registry doesn't take: published to futureblitz, it's built
-# for each target with its DLLs beside it and attached to the tag's GitHub release, which has to be
-# made first.
 # Published to futureblitz, it's posted last in the Discord server's releases channel, through the
 # webhook DISCORD_RELEASES_WEBHOOK, pinging the role DISCORD_RELEASES_ROLE.
 
@@ -147,68 +144,6 @@ jobs:
             echo "the index showed $package $version after ${waited}s"
           done
 
-  # The editor, built for each target as a release's programs are, with the DLLs it loads beside it
-  # and the notices of what they bundle, packed, and attached to the tag's release: only for
-  # futureblitz, once its packages are published, as staging's runs have no release to touch.
-  editor:
-    name: editor ${{ matrix.target }}
-    needs: [version, native, publish]
-    if: inputs.registry == 'futureblitz'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: windows-x64
-            os: windows-2025
-          - target: linux-x64
-            os: ubuntu-22.04
-          - target: linux-arm64
-            os: ubuntu-22.04-arm
-          - target: macos-arm64
-            os: macos-15
-          - target: macos-x64
-            os: macos-15-intel
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-${{ matrix.target }}
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - uses: ./.github/actions/install-fb
-        with:
-          version: ${{ env.FB_VERSION }}
-
-      - name: Build and attach
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-          TARGET: ${{ matrix.target }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tar -xf "native-$TARGET.tar"
-          if ! gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "::error::There's no release v$VERSION to attach the editor to: make it first"
-            exit 1
-          fi
-          # The program by its OS's name, its DLLs, and notices/: what fb build says it bundled, and
-          # each DLL's package's. The archive's path is the last line.
-          python tools/pack_editor.py fb "$VERSION" "$TARGET" "$RUNNER_TEMP/editor" | tee "$RUNNER_TEMP/packed"
-          archive="$(tail -n 1 "$RUNNER_TEMP/packed")"
-          gh release upload "v$VERSION" "$archive" --clobber -R "$GITHUB_REPOSITORY"
-
   check:
     name: check ${{ matrix.target }}
     needs: [version, publish]
@@ -267,7 +202,7 @@ jobs:
   # engine role is pinged.
   discord:
     name: discord
-    needs: [version, check, editor]
+    needs: [version, check]
     if: inputs.registry == 'futureblitz'
     runs-on: ubuntu-24.04
     steps:

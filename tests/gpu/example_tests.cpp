@@ -114,43 +114,6 @@ TEST_CASE("Khronos's sample models' frames match their golden images", "[.exampl
     stop_gpu();
 }
 
-// The editor's panes, and what opens over them, as `--save` saves them. Its grid's lines are
-// thinner than a pixel far off, so which pixels they cover is a near thing: at one size of its
-// view, lavapipe on Linux covered 2 others than it does on Windows, from the same camera, whatever
-// its Mesa or the natives' build. So 8 of a frame's pixels can differ.
-TEST_CASE("the editor's frames match their golden images", "[.example]") {
-    constexpr fbe::golden::tolerance_t near_thing{ .channel = 2, .share = 8.0 / (1280.0 * 720.0) };
-    REQUIRE(fbe_window_set_headless(true));
-    require(fbe_gpu_start());
-    for (const std::string_view frame : {
-             "welcome",
-             "nothing_selected",
-             "move",
-             "turn",
-             "scale",
-             "inspector",
-             "inspector_mesh",
-             "inspector_material",
-             "inspector_light",
-             "choice_list",
-             "inspector_camera",
-             "menu",
-             "dialog",
-             "tree_found",
-             "tab_menu",
-             "dock_hint",
-             "assets",
-             "assets_image",
-             "output",
-         }) {
-        INFO("frame " << frame);
-        const std::filesystem::path path = std::filesystem::path(FBENGINE_EXAMPLE_FRAMES) /
-                                           "editor" / std::format("frame_{}.png", frame);
-        fbe::golden::check(std::format("editor_{}", frame), saved(path), near_thing);
-    }
-    stop_gpu();
-}
-
 // The arcade example's frames: its pilot's run's 1, 150, and 300; and with no one flying, a rock
 // crossing the ground and the game's end. The GPU started here is the one the example drew on, as
 // ctest gives both the same Vulkan, which says how strictly they're compared.

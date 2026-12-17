@@ -30,10 +30,10 @@ original 1.3.11, and ue5-additions.md what v5 adds; the steps below cover both.
 | **E10** | Physics (fbengine_physics) | E1 step 2 | done: Jolt's sample scenes stay stable, deterministic runs repeat, and bodies drive entities |
 | **E11** | UI (fbengine_ui) | E3 | done: a sample game's menus, HUD, and console work by mouse, keyboard, and gamepad |
 | **E12** | Video (fbengine_video) | E3, E9 | done: a video plays into a texture with its sound in sync |
-| **E13** | The editor | E5, E7, E8, E11 | done: a scene is made, saved, played, and inspected in the editor |
+| **E13** | Scenes on disk and components | E5, E7, E8, E11 | done: scenes are saved and loaded as text, and a game's components are data; the editor it made was removed on 2026-12-17 |
 | **E14** | The proof | everything | done: examples/proof's 31 samples, one or more for each of SCP:CB's 29 engine requirements and two beyond them, as its README's table lists (125 ctest tests, `proof.`), and Slack Water, walked to each ending in ctest, from the folder and from a pak, on Windows, Linux, and macOS |
 
-All of it is landed, with the stability pass after E14: loaders fuzzed on broken and random files, races checked under ThreadSanitizer, soaks that count what's held, a lost device and surface, and a dedicated server with `Gpu.SetDisabled(True)`; every package has one: fbengine_ui, fbengine_tools, and fbengine_editor got theirs in 1.3.0, with fuzzes, soaks, and a lost GPU under the UI, video, the editor, and physics, and a test of every export that can reach the GPU; tests that step frames by hand use `Frame.SetFixedDelta`. sanitizers.yml runs the `stability` tests nightly. Master 8ba7971c (2026-11-14) is green on every job of CI on the five targets (run 43593554872) and of the sanitizers (run 43593557084).
+All of it is landed, with the stability pass after E14: loaders fuzzed on broken and random files, races checked under ThreadSanitizer, soaks that count what's held, a lost device and surface, and a dedicated server with `Gpu.SetDisabled(True)`; every package has one: fbengine_ui and fbengine_tools got theirs in 1.3.0, with fuzzes, soaks, and a lost GPU under the UI, video, and physics, and a test of every export that can reach the GPU; tests that step frames by hand use `Frame.SetFixedDelta`. sanitizers.yml runs the `stability` tests nightly. Master 8ba7971c (2026-11-14) is green on every job of CI on the five targets (run 43593554872) and of the sanitizers (run 43593557084).
 
 The order below is one possible: with lanes, E2, E4, E9, and E10 start together once E1's input
 is in, and the rest start as what they need lands.
@@ -222,31 +222,19 @@ e9d02d6).
    ends.
 3. Loose ends and E12's review.
 
-### E13: The editor
+### E13: Scenes on disk and components
 
-A scene and asset editor, a FutureBlitz program on the packages and fbengine_ui: a scene view,
-the tree, an inspector, an asset browser, play in the editor. Code stays in VS Code and fb-lsp.
-It's a package, fbengine_editor, whose program opens a game's project folder.
+What a tool that edits scenes needs of the engine: properties it can edit by reflection, a game's
+components as data, and scenes saved as text. The scene editor this milestone also made,
+fbengine_editor, was removed on 2026-12-17, with no more work on it.
 
-1. The shell: panes on fbengine_ui that dock and resize, a project opened by its folder and
-   mounted, what's open kept between runs, every action a command with undo and redo.
-2. The scene view: a camera rendering into a pane's texture, flown and orbited, a grid, selection
-   by a pick, handles to move, turn, and scale in world or local space, snapping.
-3. The tree: a scene's entities, renamed, reparented by dragging, copied, hidden, freed, found by
-   name, each through undo.
-4. The inspector: each thing's properties by FutureBlitz's reflection, what has both an X() and a
-   SetX(), with editors by type, and what each setter takes by attributes on it (`@Limits`,
-   `@ShownInDegrees`, `@NotEdited`); materials, lights, cameras, bodies, and a game's own components,
-   which are data: a game's small program, its components/main.fb, says what kinds it has, and
+1. Properties by FutureBlitz's reflection: what has both an X() and a SetX(), and what each setter
+   takes by attributes on it (`@Limits`, `@ShownInDegrees`, `@NotEdited`).
+2. Components as data: a game's small program, its components/main.fb, says what kinds it has, and
    fbengine_physics adds "Body" the same way.
-5. The asset browser: res:// as a tree with thumbnails, a model dragged into the scene, import
-   settings' sidecars edited, what changes on disk reloaded.
-6. Scenes on disk: a text format diffs and merges well, written whole or not at all, with
-   references by res:// path; `Scene.Load` in the engine for a game to read what's saved.
-7. Play in the editor: the game's own program built by fb and run on the saved scene, stopped from
-   the editor, its output shown; the scene's never changed by a run.
-8. Loose ends and E13's review: every action driven headless by Simulate, each pane's look in
-   golden images, and a `--watch`.
+3. Scenes on disk: a text format that diffs and merges well, written whole or not at all, with
+   references by res:// path; `Scene.Load` for a game to read what's saved, and `Scene.Open` for a
+   tool, which takes what it doesn't know.
 
 ### E14: The proof
 

@@ -27,7 +27,7 @@ good modern engine on its own. Every structural choice is checked against both.
 - **What goes in C++**: everything per frame and per object in bulk: rendering, culling, skinning
   and animation sampling, collisions and picks, physics, mixing, decoding assets.
 - **What goes in FB**: the API's shape, everything a game calls once per thing per frame, glue
-  between packages, fbengine_ui, fbengine_tools, and the editor. Code that isn't hot
+  between packages, fbengine_ui, and fbengine_tools. Code that isn't hot
   and is easier to write in FB is written in FB; that's also the engine dogfooding the language.
 - A C++ DLL is called only by its own package's FB code; packages meet in FB (physics reads an
   entity's transform through fbengine's FB API and hands Jolt numbers). No C++ links across
@@ -69,13 +69,13 @@ good modern engine on its own. Every structural choice is checked against both.
 - **What edits the API reads it by reflection** (E13): a property is what has both an `X()` and a
   `SetX()` of one type, and a setter says what it takes by attributes, `@Limits`, `@ShownInDegrees`,
   `@NoAlpha`, and `@NotEdited`, the one place for a rule of one number, since a setter panics for what
-  it can't take and the editor can't catch that; a rule of two, as a spot's cone's, the editor keeps by
+  it can't take and a tool can't catch that; a rule of two, as a spot's cone's, a tool keeps by
   hand. An Enum is listed by what Load takes by number, as FutureBlitz can't list its members yet.
 - **Components are data** (E13): FutureBlitz has no reflection at run time and no loading of a game's
-  code, so the editor can't see a game's Classes. A component is a Class Load can make from nothing;
+  code, so a tool can't see a game's Classes. A component is a Class Load can make from nothing;
   `Components.Add<T>(name)` describes it by reflection; a game's components/main.fb ends with
-  `Components.Describe()`, which the editor builds by fb and runs, once the person's said that folder's
-  code may run, once per folder, as Play does; the editor edits plain Values, which a scene keeps; and
+  `Components.Describe()`, which a tool builds by fb and runs to learn them; a tool edits plain
+  Values, which a scene keeps; and
   `Components.Attach(entity, name, values)` makes one as a scene loads, checking `@Limits`, which
   `entity.Data<T>()` gives back, one of each type. fbengine_physics's bodies are one of these, so
   fbengine never names it.
@@ -96,7 +96,7 @@ good modern engine on its own. Every structural choice is checked against both.
   once a frame for what moved, components (mesh renderer, light, camera, collider) in pools
   indexed by entity. No ECS is exposed; a game never sees the arrays.
 - **Worlds**: entities live in a `World`. There's a default one, so a small game never names it,
-  and a game or the editor can make more (a preview scene, a scene rendered to a texture). A Camera
+  and a game or a tool can make more (a preview scene, a scene rendered to a texture). A Camera
   renders the World it's in.
 - `UpdateWorld(seconds)` steps animation and the scene's collisions; `RenderWorld()` draws every
   camera; both are the game's to call, in its own loop. A fixed-step helper (`FixedUpdate(rate)`)

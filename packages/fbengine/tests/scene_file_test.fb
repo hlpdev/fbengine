@@ -1284,7 +1284,7 @@ Function ASceneIsReplacedWhole() Throws IOError
     Try folder.Close()
 End Function
 
-// What a program's asked to run on, as the editor's Play asks.
+// What a program's asked to run on, as a tool that plays a scene asks.
 @Test
 Function TheSceneAskedForIsWhatFollowsItsOption() Throws IOError
     Expect((Try Scene.Requested(["--scene", "res://a.scene"])) == "res://a.scene")

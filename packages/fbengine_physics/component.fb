@@ -100,7 +100,7 @@ Public Final Class BodyComponent
 End Class
 
 /// Makes BodyComponent a kind of component called "Body", as a game with bodies in its scenes does in
-/// its program, and its components/main.fb, so the editor knows of it.
+/// its program, and its components/main.fb, so a tool knows of it.
 @MainThread @PanicsAtCaller
 Public Function AddBodyComponent()
     Components.Add<BodyComponent>("Body")

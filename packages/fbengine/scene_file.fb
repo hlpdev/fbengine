@@ -1391,7 +1391,7 @@ Public Final Class OpenedScene
     End New
 End Class
 
-/// Scenes on disk: entities as a text file, which the editor writes and a game reads, one table to a
+/// Scenes on disk: entities as a text file, which a tool or a game writes and a game reads, one table to a
 /// thing, each entity's named by its path of names under its tree, so a change to an entity is a change
 /// to its own lines, and what's named after it, as a material whose first user it is, keeps its id. A
 /// same-named sibling put before another takes its #n, and so changes those paths; and a Geometry's
@@ -1411,7 +1411,7 @@ Public Final Class Scene
     Private New()
     End New
 
-    /// The scene the program's been asked to run on, as the editor's Play asks with `--scene` and a
+    /// The scene the program's been asked to run on, as a tool that plays a scene asks with `--scene` and a
     /// res:// path; Null if it hasn't. It looks in `arguments`, or the program's. It's an IOError of
     /// INVALID_DATA for a `--scene` with no res:// path after it.
     ///

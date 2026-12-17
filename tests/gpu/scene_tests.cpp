@@ -12260,7 +12260,7 @@ TEST_CASE("a pass runs on a target of any format and samples", "[gpu][scene]") {
     fbe_texture_release(target);
 }
 
-// Entity.Copy and the editor's duplicate: both hold the passes, so freeing one leaves the other's.
+// Entity.Copy: the copy and what it's of both hold the passes, so freeing one leaves the other's.
 TEST_CASE("a camera's copy runs its passes, and holds them as its own", "[gpu][scene]") {
     const scene_t scene;
     require(fbe_camera_set_clear_color(scene.camera, 0.25F, 0.25F, 0.25F, 1.0F));

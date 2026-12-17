@@ -13,10 +13,6 @@ import pathlib
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-# Under examples/, by its way there, since the editor's a package.
-EDITOR = "../packages/fbengine_editor"
-
-
 def watched():
     """The examples with a `--watch`, whose main.fb asks for it, in their folders' order."""
     examples = ROOT / "examples"
@@ -39,7 +35,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="print which it would play, and play none")
     parser.add_argument("examples", nargs="*", help="which to play (default: all)")
     options = parser.parse_args()
-    examples = options.examples or watched() + [EDITOR]
+    examples = options.examples or watched()
     if options.list:
         print("\n".join(examples))
         return

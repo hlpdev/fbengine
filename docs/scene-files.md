@@ -50,7 +50,7 @@ material = "room/crate.material"
   all but the transform and what's a Light's, Camera's, or Sprite's own are written only when they aren't that.
 - **[entity.components.\<name\>]**: what `Entity.SetComponent` set, read and written as it is. `Scene.Load` also
   makes each with `Components.Attach`, by the kind called `<name>`, and it's an error if it can't, so the `body`
-  above loads only in a game that's added a kind called that; `Scene.Open`, as the editor reads a scene, takes any.
+  above loads only in a game that's added a kind called that; `Scene.Open`, as a tool reads a scene, takes any.
   A component with what TOML can't write, a list holding Null or a whole number past an Int64, refuses the save,
   naming it. A Field set to Null is left out, so it's read back as what a new one has.
 - **geometry** of a mesh: `builtin:cube`, `builtin:sphere:<segments>`, `builtin:plane:<segments>`,
@@ -86,7 +86,7 @@ material = "room/crate.material"
 
 What a setter would panic at is an IOError of INVALID_DATA: a group outside 0 to 1023, a range of 0, a wrong type.
 A key the file has that a table can't have is one too, but an entity's: that loads, and then saving it refuses,
-naming it, as it'd be lost. `Scene.Open`, the editor's, lets what a file refers to be missing: it stands in, keeps
+naming it, as it'd be lost. `Scene.Open`, a tool's, lets what a file refers to be missing: it stands in, keeps
 its reference for saving, and it's in `Problems`.
 
 Not saved: a Skin (a model's skinned mesh loads in its bind pose), a game's `SetData`, a camera's viewport and

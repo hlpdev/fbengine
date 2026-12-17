@@ -11,7 +11,7 @@ Import std.text
 Import "./attributes"
 Import "./entity"
 
-// Where Components.Describe writes, if it's set, as the editor does when it runs a game's program.
+// Where Components.Describe writes, if it's set, as a tool does when it runs a game's program.
 Const DESCRIBE_TO = "FBENGINE_COMPONENTS_TO"
 
 /// A Field of a kind of component.
@@ -195,7 +195,7 @@ Function Taken<T: Class>(name: String): String?
 End Function
 
 /// The kinds of component a game has. A game's program adds each at its start, and Attach makes one
-/// from what's saved, as a scene loading does. So the editor, which can't run a game's code in itself,
+/// from what's saved, as a scene loading does. So a tool, which can't run a game's code in itself,
 /// knows them, a game's small program, its components/main.fb, adds them and ends with Describe.
 ///
 /// A component is a Class Load can make from nothing, each Public Field a value it can Save, what
@@ -256,7 +256,7 @@ Public Final Class Components
     /// The kinds there are as JSON, as ComponentKind[] reads back.
     @MainThread Public Static Method Description(): String => Json.Write(Kinds())
 
-    /// Says what kinds there are, as a game's components/main.fb ends with: printed, or for the editor,
+    /// Says what kinds there are, as a game's components/main.fb ends with: printed, or for a tool
     /// which runs it, where it asks.
     @MainThread Public Static Method Describe() Throws IOError
         Local to = Env.Get(DESCRIBE_TO)

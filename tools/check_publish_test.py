@@ -12,7 +12,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_publish  # noqa: E402
 
 PACKAGES = {"fbengine": "library", "fbengine_ui": "library", "fbengine_video": "library",
-            "fbengine_editor": "executable"}
+            "fbengine_game": "executable"}
 
 
 def made(root, listed):
@@ -44,8 +44,8 @@ def main():
     results = [
         check("whole", "fbengine fbengine_ui fbengine_video", None),
         check("a library left out", "fbengine fbengine_ui", "doesn't publish fbengine_video"),
-        check("a program in it", "fbengine fbengine_ui fbengine_video fbengine_editor",
-              "publishes fbengine_editor, which isn't a library"),
+        check("a program in it", "fbengine fbengine_ui fbengine_video fbengine_game",
+              "publishes fbengine_game, which isn't a library"),
         check("a package that isn't there", "fbengine fbengine_ui fbengine_video fbengine_net",
               "publishes fbengine_net, which isn't a library"),
         check("a package twice", "fbengine fbengine_ui fbengine_video fbengine", "publishes a package twice"),

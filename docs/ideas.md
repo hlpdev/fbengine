@@ -8,7 +8,7 @@ size: S is days, M is weeks, L is months. Within a section, the most useful come
 1. **Compute pipelines and indirect draws** (M). Most of the rendering ideas below need them: Hi-Z
    culling, GPU particles that collide, GPU-driven scenes, light baking, and upscaling.
 2. **A profiler** (M). CPU and GPU time per pass and per system, memory by kind, and draw counts, in
-   a game's debug UI and the editor. Without it, performance work is guessing.
+   a game's debug UI. Without it, performance work is guessing.
 3. **Prefabs** (M). A saved piece of a scene, placed many times, with changes per copy. Scenes get
    hard to edit without them.
 4. **Navigation meshes** (M). Built from a level's geometry, with paths and steering. The engine has
@@ -22,7 +22,7 @@ size: S is days, M is weeks, L is months. Within a section, the most useful come
 - **Dynamic global illumination** (L). Probe grids updated at run time, like DDGI, so light bounces
   without baking. The biggest step toward a AAA look. Needs compute.
 - **A lightmap baker** (M). Games can use lightmaps but can't make them with the engine. Belongs in
-  the editor, with light probes for what moves through a baked room.
+  fbengine_tools, with light probes for what moves through a baked room.
 - **Reflection probes** (M). Placed environment maps, blended by position, so a room reflects itself
   rather than the sky.
 - **Screen-space reflections** (S to M). Wet floors and polished surfaces, as a game's own pass could
@@ -43,7 +43,7 @@ size: S is days, M is weeks, L is months. Within a section, the most useful come
   worth it for very large scenes.
 - **Ray tracing** (L). Ray queries for shadows and reflections where the GPU has them. Raises the
   bar above Vulkan 1.2's 2016 GPUs, so it must stay optional.
-- **A material graph** (L). Shaders by nodes in the editor, on top of E6's custom shaders.
+- **A material graph** (L). Shaders by nodes, on top of E6's custom shaders.
 
 ## World and content
 
@@ -87,12 +87,11 @@ size: S is days, M is weeks, L is months. Within a section, the most useful come
 - **A sound bank with variations** (S). Random pitch and choice, so steps don't repeat.
 - **Subtitles** (S). Timed text tied to sounds, for accessibility.
 
-## Editor and tools
+## Tools
 
 - **Terrain sculpting and painting** (M).
 - **A particle editor and an animation viewer** (M each).
-- **Reloading game code in the editor** (L). Needs FutureBlitz's `Plugin.Load`, Deferred work there.
-- **A frame debugger** (M). Each pass's output and each draw, in the editor.
+- **A frame debugger** (M). Each pass's output and each draw, in a game's debug UI.
 - **Packaging** (M). One command for a game's installer per OS, signing included.
 - **A crash reporter** (M). Stack traces and logs from players, with their yes.
 - **Templates** (S). `fb new` with a first-person or 2D starting point.
