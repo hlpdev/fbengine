@@ -438,9 +438,9 @@ FBE_API bool fbe_camera_set_fog_range(uint64_t camera, float start, float end) {
     if (found == nullptr) {
         return false;
     }
-    if (std::isnan(start) || start < 0.0F || end <= start || !std::isfinite(end)) {
+    if (!std::isfinite(start) || !std::isfinite(end) || end <= start) {
         return fbe::fail(
-            std::format("a fog's range is 0 <= start < end, finite, not {} to {}", start, end));
+            std::format("a fog's range is start < end, finite, not {} to {}", start, end));
     }
     found->fog_start = start;
     found->fog_end = end;

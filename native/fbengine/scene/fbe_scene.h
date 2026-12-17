@@ -636,7 +636,9 @@ FBE_API bool fbe_camera_set_fog_mode(uint64_t camera, int32_t mode);
 FBE_API int32_t fbe_camera_fog_mode(uint64_t camera);
 FBE_API bool fbe_camera_set_fog_color(uint64_t camera, float r, float g, float b);
 FBE_API bool fbe_camera_fog_color(uint64_t camera, fbe_color_t* color);
-// Where linear fog starts and where it's whole; false unless 0 <= start < end, finite.
+// Where linear fog starts and where it's whole, in depth in front of the camera; a start below 0 is
+// behind the eye, as Blitz3D's fog may start, so it's already some way thick at the eye. False
+// unless start < end, finite.
 FBE_API bool fbe_camera_set_fog_range(uint64_t camera, float start, float end);
 FBE_API float fbe_camera_fog_start(uint64_t camera);
 FBE_API float fbe_camera_fog_end(uint64_t camera);

@@ -122,7 +122,7 @@ Function EachKindKeepsWhatItsSetTo() Throws IOError
     camera.SetOrder(4)
     camera.SetFogMode(FogMode.EXPONENTIAL)
     camera.SetFogColor(Color(0.5, 0.25, 0.125))
-    camera.SetFogRange(2, 20)
+    camera.SetFogRange(-2, 20)
     camera.SetFogDensity(0.25)
     Local material = Material(Color(0.25, 0.5, 0.75, 0.5))
     material.SetShading(Shading.VERTEX)
@@ -160,7 +160,7 @@ Function EachKindKeepsWhatItsSetTo() Throws IOError
     Expect(view.Near() == 0.5 && view.Far() == 90 && !view.ClearsColor() && view.ClearsDepth())
     Expect(view.ClearColor() == Color(0.1, 0.2, 0.3) && view.Order() == 4)
     Expect(view.FogMode() == FogMode.EXPONENTIAL && view.FogColor() == Color(0.5, 0.25, 0.125))
-    Expect(view.FogStart() == 2 && view.FogEnd() == 20 && view.FogDensity() == 0.25)
+    Expect(view.FogStart() == -2 && view.FogEnd() == 20 && view.FogDensity() == 0.25)
     Local smoke = roots[1] As? Sprite
     If smoke == Null Then Panic("a Sprite")
     Expect(smoke.Color() == Color(0.5, 0.5, 1, 0.25) && smoke.ViewMode() == SpriteViewMode.UPRIGHT)

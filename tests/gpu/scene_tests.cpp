@@ -820,6 +820,10 @@ TEST_CASE("fog thickens with depth, each mode by its formula", "[gpu][scene]") {
     check_mode(FBE_FOG_NONE, 0.0F);
     const float linear_fog = (depth - 2.0F) / 10.0F;
     check_mode(FBE_FOG_LINEAR, linear_fog);
+    // Starting behind the eye, it's some way thick at the eye already.
+    require(fbe_camera_set_fog_range(scene.camera, -8.0F, 12.0F));
+    check_mode(FBE_FOG_LINEAR, (depth + 8.0F) / 20.0F);
+    require(fbe_camera_set_fog_range(scene.camera, 2.0F, 12.0F));
     check_mode(FBE_FOG_EXPONENTIAL, 1.0F - std::exp(-0.1F * depth));
     check_mode(FBE_FOG_EXPONENTIAL_SQUARED, 1.0F - std::exp(-(0.1F * depth) * (0.1F * depth)));
     // A material that isn't fogged.

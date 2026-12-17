@@ -276,7 +276,8 @@ Public Final Class Camera Extends Entity
     End Method
 
     /// Sets where linear fog starts and where it's whole, in depth in front of the camera: 1 to
-    /// 100 at first. Anything but 0 <= start < end, finite, panics.
+    /// 100 at first. A start below 0 is behind the eye, as Blitz3D's fog may start, so it's
+    /// already some way thick at the eye. Anything but start < end, finite, panics.
     @MainThread @PanicsAtCaller
     Public Method SetFogRange(start: Float, finish: Float)
         If !fbe_camera_set_fog_range(Live("SetFogRange"), start, finish) Then Failed("SetFogRange")

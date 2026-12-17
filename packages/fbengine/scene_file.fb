@@ -1145,7 +1145,7 @@ Class Reading
             camera.SetFogColor(Try ColorOf(table, "fog_color", camera.FogColor(), path, False))
             Local fog = Try FloatsOf(table, "fog_range", 2, path)
             If fog != Null
-                Try Must(fog[0] >= 0.0 && fog[1] > fog[0], path, "fog_range", "is 0 <= start < end")
+                Try Must(fog[1] > fog[0], path, "fog_range", "is start < end")
                 camera.SetFogRange(fog[0], fog[1])
             End If
             Local density = Try FloatOf(table, "fog_density", camera.FogDensity(), path)

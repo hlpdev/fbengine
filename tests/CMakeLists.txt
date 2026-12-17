@@ -1574,7 +1574,7 @@ if(FBENGINE_FB_TESTS)
       "intensity=SetIntensity on a Light: a light's intensity is 0 or more, not -1"
       "light-range=SetRange on a Light: a light's range is above 0, not 0"
       "cone=SetCone on a Light: a spot light's cone is 0 <= inner <= outer <= Pi / 2"
-      "fog-range=SetFogRange on a Camera: a fog's range is 0 <= start < end, finite, not 5 to 5"
+      "fog-range=SetFogRange on a Camera: a fog's range is start < end, finite, not 5 to 5"
       "fog-density=SetFogDensity on a Camera: a fog's density is 0 or more"
       "bloom-negative=SetBloom on a Camera: a camera's bloom's intensity and threshold are 0 or more, not -1 and 1"
       "bloom-not-finite=SetBloom on a Camera: a camera's bloom's intensity and threshold are 0 or more, not 1 and"

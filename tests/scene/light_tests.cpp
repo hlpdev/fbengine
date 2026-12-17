@@ -76,7 +76,11 @@ TEST_CASE("a light's and a fog's settings take only what they can be", "[scene]"
     CHECK_FALSE(fbe_camera_set_fog_mode(camera, 4));
     CHECK(std::string_view(fbe_error()) == "4 isn't a FogMode");
     CHECK(fbe_camera_set_fog_range(camera, 0.0F, 0.1F));
-    CHECK_FALSE(fbe_camera_set_fog_range(camera, -1.0F, 0.1F));
+    // Behind the eye, as Blitz3D's fog may start.
+    CHECK(fbe_camera_set_fog_range(camera, -1.0F, 0.1F));
+    CHECK(fbe_camera_fog_start(camera) == -1.0F);
+    CHECK_FALSE(fbe_camera_set_fog_range(camera, -std::numeric_limits<float>::infinity(), 0.1F));
+    CHECK_FALSE(fbe_camera_set_fog_range(camera, -2.0F, -2.0F));
     CHECK_FALSE(fbe_camera_set_fog_range(camera, nan, 0.1F));
     CHECK_FALSE(fbe_camera_set_fog_density(camera, nan));
     CHECK(fbe_world_lights(0, nullptr, 0) == -1);
