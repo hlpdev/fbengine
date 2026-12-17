@@ -208,6 +208,23 @@ Public Class Entity Implements Printable
     @MainThread @PanicsAtCaller
     Public Method Showing(): Bool => fbe_entity_showing(Live("Showing"))
 
+    /// Stops drawing the entity and what's under it, or draws it again, leaving it solid, as Hide
+    /// doesn't: what's not drawn still collides, picks, blocks sight, and takes decals, but casts
+    /// no shadow and occludes nothing, and a mirror that's not drawn reflects nothing. A light or
+    /// camera under it works on. A new entity is drawn, and a copy as its original.
+    @MainThread @PanicsAtCaller
+    Public Method SetDrawn(drawn: Bool)
+        If !fbe_entity_set_drawn(Live("SetDrawn"), drawn) Then Failed("SetDrawn")
+    End Method
+
+    /// Whether the entity itself is drawn, as SetDrawn set it.
+    @MainThread @PanicsAtCaller
+    Public Method Drawn(): Bool => fbe_entity_drawn(Live("Drawn"))
+
+    /// Whether the entity's drawn: it and every entity above it shown and drawn.
+    @MainThread @PanicsAtCaller
+    Public Method Drawing(): Bool => fbe_entity_drawing(Live("Drawing"))
+
     /// A copy of the entity and everything under it, the last child of `parent`, or at the top of
     /// the current World when `parent` is Null. Each copy has its original's name, transform, and
     /// settings and components, and shares its geometry, but not what SetData attached.

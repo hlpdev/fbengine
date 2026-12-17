@@ -37,6 +37,7 @@ Function Room(): Entity
     lamp.SetColor(Color(1, 0.5, 0.25))
     lamp.SetRange(7.5)
     lamp.Hide()
+    lamp.SetDrawn(False)
     Return room
 End Function
 
@@ -49,7 +50,7 @@ Function ASceneIsTextByItsLines() Throws IOError
     Expect(text.Contains("[[entity]]\npath = \"room\"\nkind = \"PIVOT\"\nname = \"room\"\nposition = [1.0, 2.0, 3.0]\nrotation = [0.0, 0.70710677, 0.0, 0.70710677]\nscale = [1.0, 1.0, 1.0]\n"))
     Expect(text.Contains("[[entity]]\npath = \"room/crate\"\nkind = \"MESH\"\nname = \"crate\"\nposition = [0.0, 0.0, 0.0]\nrotation = [0.0, 0.0, 0.0, 1.0]\nscale = [0.1, 2.0, 0.5]\npick = \"MESH\"\ngroup = 3\ngeometry = \"builtin:cube\"\n"))
     Expect(text.Contains("path = \"room/lamp\"\nkind = \"LIGHT\"\nname = \"lamp\""))
-    Expect(text.Contains("hidden = true"))
+    Expect(text.Contains("hidden = true\ndrawn = false\n"))
     Expect(text.Contains("light = \"SPOT\"\ncolor = [1.0, 0.5, 0.25, 1.0]"))
     Expect(text.Contains("range = 7.5"))
 End Function
@@ -76,7 +77,7 @@ Function ASceneReadsBackAsItWas() Throws IOError
     Expect(crate.Geometry()?.Surface(0)?.VertexCount() == 24)
     Local lamp = room.Child(1) As? Light
     If lamp == Null Then Panic("its second child's a Light")
-    Expect(lamp.Hidden() && lamp.LightType() == LightType.SPOT)
+    Expect(lamp.Hidden() && !lamp.Drawn() && lamp.LightType() == LightType.SPOT)
     Expect(lamp.Color() == Color(1, 0.5, 0.25) && lamp.Range() == 7.5)
     // Written again, the same to the byte.
     Expect((Try Scene.Text(roots)) == text)

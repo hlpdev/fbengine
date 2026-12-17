@@ -379,7 +379,7 @@ bool fill_occlusion(const scene::camera_t& camera, const scene::view_t& view,
         const scene::mesh_t& mesh = s.meshes[at];
         // A skin or a morph moves it from what its vertices say, so it can't vouch for them.
         if (!s.entities.occluder[mesh.entity] || mesh.geometry == none ||
-            s.entities.world[mesh.entity] != world || !scene::showing(mesh.entity) ||
+            s.entities.world[mesh.entity] != world || !scene::drawn(mesh.entity) ||
             mesh.tint[3] < 1.0F || s.entities.fade_far[mesh.entity] > 0.0F ||
             !mesh.weights.empty()) {
             continue;

@@ -1901,6 +1901,55 @@ TEST_CASE("a point light's shadows fall on all six of its sides", "[gpu][scene]"
     fbe_material_release(paint);
 }
 
+// A tree that's not drawn is still solid: it picks and collides, but is neither drawn nor
+// casts a shadow, and a light under it lights on.
+TEST_CASE("what's not drawn is still solid, but isn't drawn and casts no shadow", "[gpu][scene]") {
+    const scene_t scene;
+    const std::uint64_t paint = fbe_material_create();
+    const std::uint64_t receiver = wall(scene.world, -10.0F, 30.0F, paint);
+    const std::uint64_t lamps = fbe_entity_create(scene.world, 0, FBE_ENTITY_PIVOT);
+    const std::uint64_t sun = sun_from_right(scene.world);
+    require(fbe_entity_set_parent(sun, lamps, true));
+    const std::uint64_t room = fbe_entity_create(scene.world, 0, FBE_ENTITY_PIVOT);
+    const std::uint64_t block = cube(scene.world, 5.0F, 0.0F, -5.0F, fbe_material_create());
+    require(fbe_entity_set_parent(block, room, true));
+    require(fbe_entity_set_pick_mode(block, FBE_PICK_BOX));
+    const std::uint8_t lit = srgb(sun_lit());
+    CHECK(near(middle(scene.drawn()), { 0, 0, 0 }));
+    CHECK(fbe_entity_drawn(room));
+    CHECK(fbe_entity_drawing(block));
+    require(fbe_entity_set_drawn(room, false));
+    require(fbe_entity_set_drawn(lamps, false));
+    CHECK_FALSE(fbe_entity_drawn(room));
+    CHECK(fbe_entity_drawn(block));
+    CHECK_FALSE(fbe_entity_drawing(block));
+    CHECK(fbe_entity_showing(block));
+    // The block's shadow is gone, and the sun under what's not drawn still lights the wall.
+    CHECK(near(middle(scene.drawn()), { lit, lit, lit }));
+    // The wall, not drawn, leaves the clear color, black.
+    require(fbe_entity_set_drawn(receiver, false));
+    CHECK(near(middle(scene.drawn()), { 0, 0, 0 }));
+    require(fbe_entity_set_drawn(receiver, true));
+    // But it's picked.
+    const fbe_vec3_t from{ .x = 5.0F, .y = 0.0F, .z = 5.0F };
+    const fbe_vec3_t to{ .x = 5.0F, .y = 0.0F, .z = -20.0F };
+    fbe_pick_t pick{};
+    REQUIRE(fbe_world_pick(scene.world, &from, &to, 0.0F, 0, &pick) == 1);
+    CHECK(pick.entity == block);
+    // Hidden, it isn't.
+    require(fbe_entity_set_hidden(room, true));
+    CHECK(fbe_world_pick(scene.world, &from, &to, 0.0F, 0, &pick) == 0);
+    require(fbe_entity_set_hidden(room, false));
+    // A copy's as its original, and a tree drawn again draws.
+    const std::uint64_t copy = fbe_entity_copy(room, 0, 0);
+    CHECK_FALSE(fbe_entity_drawn(copy));
+    fbe_entity_free(copy);
+    require(fbe_entity_set_drawn(room, true));
+    CHECK(near(middle(scene.drawn()), { 0, 0, 0 }));
+    CHECK(fbe_gpu_validation_errors() == 0);
+    fbe_material_release(paint);
+}
+
 TEST_CASE("only what casts does, and only what's lit per pixel has shadows", "[gpu][scene]") {
     const scene_t scene;
     const std::uint64_t paint = fbe_material_create();

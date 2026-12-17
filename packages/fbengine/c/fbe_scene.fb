@@ -220,6 +220,9 @@ Public Extern "C" Lib "fbengine_native"
     Function fbe_entity_set_hidden(entity: UInt64, hidden: Bool): Bool
     Function fbe_entity_hidden(entity: UInt64): Bool
     Function fbe_entity_showing(entity: UInt64): Bool
+    Function fbe_entity_set_drawn(entity: UInt64, drawn: Bool): Bool
+    Function fbe_entity_drawn(entity: UInt64): Bool
+    Function fbe_entity_drawing(entity: UInt64): Bool
     Function fbe_entity_set_position(entity: UInt64, x: Float32, y: Float32, z: Float32,
                                      space: Int32): Bool
     Function fbe_entity_position(entity: UInt64, space: Int32, position: Ptr<fbe_vec3_t>): Bool

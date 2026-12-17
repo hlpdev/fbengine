@@ -33,7 +33,8 @@ Import "./world"
 Const FORMAT: Int32 = 1
 
 // What a file can say of an entity, whatever it is, and of each kind.
-Const EVERY_ENTITY = ["path", "kind", "name", "position", "rotation", "scale", "hidden", "pick",
+Const EVERY_ENTITY = ["path", "kind", "name", "position", "rotation", "scale", "hidden", "drawn",
+                      "pick",
                       "blocks_sight", "group", "shape", "radius", "box", "step_height", "max_slope",
                       "auto_fade", "occluder", "casts_shadows", "tweened", "components"]
 Const OF_MESH = ["geometry", "material", "surface_materials", "color", "morph"]
@@ -461,6 +462,7 @@ Class Writing
         table["rotation"] = Try Numbers([turn.x, turn.y, turn.z, turn.w])
         table["scale"] = Try Three(entity.Scale())
         If entity.Hidden() Then table["hidden"] = Value(True)
+        If !entity.Drawn() Then table["drawn"] = Value(False)
         If entity.PickMode() != PickMode.NONE Then table["pick"] = Value("{entity.PickMode()}")
         If entity.BlocksSight() Then table["blocks_sight"] = Value(True)
         If entity.CollisionGroup() != 0 Then table["group"] = Value(entity.CollisionGroup() As Int32)
@@ -1022,6 +1024,7 @@ Class Reading
         If turn != Null Then made.SetRotation(Quat(turn[0], turn[1], turn[2], turn[3]))
         made.SetScale(Try VecOf(table, "scale", Vec3(1, 1, 1), path))
         If Try BoolOf(table, "hidden", False, path) Then made.Hide()
+        If !(Try BoolOf(table, "drawn", True, path)) Then made.SetDrawn(False)
         made.SetPickMode(Try Named<PickMode>(table, "pick", PickMode.NONE,
                                              [PickMode.NONE, PickMode.ELLIPSOID, PickMode.BOX,
                                               PickMode.MESH], path))

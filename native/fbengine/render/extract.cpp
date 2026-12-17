@@ -192,7 +192,7 @@ std::vector<item_t> extract(const camera_t& camera, const scene::view_t& view,
             }
             return true;
         }
-        if (!scene::showing(entity)) {
+        if (!scene::drawn(entity)) {
             return false;
         }
         fade = scene::entity_fade(entity, camera.entity);

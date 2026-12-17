@@ -111,6 +111,23 @@ Function HidingHidesWhatsUnder()
 End Function
 
 @Test
+Function NotDrawingLeavesWhatsUnderSolid()
+    Local world = Fresh()
+    Defer world.Free()
+    Local parent = Pivot()
+    Local child = Pivot(parent)
+    Expect(parent.Drawn() && child.Drawing())
+    parent.SetDrawn(False)
+    Expect(!parent.Drawn() && !parent.Drawing() && parent.Showing())
+    Expect(child.Drawn() && !child.Drawing() && child.Showing())
+    Expect(!parent.Copy().Drawn())
+    parent.SetDrawn(True)
+    Expect(child.Drawing())
+    parent.Hide()
+    Expect(parent.Drawn() && !parent.Drawing())
+End Function
+
+@Test
 Function FreeingFreesWhatsUnderAndStopsTheirWrappers()
     Local world = Fresh()
     Defer world.Free()

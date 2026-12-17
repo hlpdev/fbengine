@@ -66,6 +66,7 @@ std::uint32_t make_entity(std::uint32_t world, std::int32_t kind) {
         entities.children.emplace_back();
         entities.name.emplace_back();
         entities.hidden.push_back(false);
+        entities.undrawn.push_back(false);
         entities.position.emplace_back();
         entities.rotation.emplace_back();
         entities.scale.emplace_back();
@@ -94,6 +95,7 @@ std::uint32_t make_entity(std::uint32_t world, std::int32_t kind) {
         entities.children[entity].clear();
         entities.name[entity].clear();
         entities.hidden[entity] = false;
+        entities.undrawn[entity] = false;
         entities.blocks_sight[entity] = false;
         entities.casts_shadows[entity] = true;
         entities.occluder[entity] = false;
@@ -293,6 +295,16 @@ bool showing(std::uint32_t entity) {
     const entities_t& entities = scene().entities;
     for (std::uint32_t at = entity; at != none; at = entities.parent[at]) {
         if (entities.hidden[at]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool drawn(std::uint32_t entity) {
+    const entities_t& entities = scene().entities;
+    for (std::uint32_t at = entity; at != none; at = entities.parent[at]) {
+        if (entities.hidden[at] || entities.undrawn[at]) {
             return false;
         }
     }
@@ -670,6 +682,25 @@ FBE_API bool fbe_entity_showing(uint64_t entity) {
     return slot != none && fbe::scene::showing(slot);
 }
 
+FBE_API bool fbe_entity_set_drawn(uint64_t entity, bool drawn) {
+    const std::uint32_t slot = entity_slot(entity);
+    if (slot == none) {
+        return false;
+    }
+    scene().entities.undrawn[slot] = !drawn;
+    return true;
+}
+
+FBE_API bool fbe_entity_drawn(uint64_t entity) {
+    const std::uint32_t slot = entity_slot(entity);
+    return slot != none && !scene().entities.undrawn[slot];
+}
+
+FBE_API bool fbe_entity_drawing(uint64_t entity) {
+    const std::uint32_t slot = entity_slot(entity);
+    return slot != none && fbe::scene::drawn(slot);
+}
+
 FBE_API uint64_t fbe_entity_copy(uint64_t entity, uint64_t world, uint64_t parent) {
     const std::uint32_t slot = entity_slot(entity);
     if (slot == none) {
@@ -692,6 +723,7 @@ FBE_API uint64_t fbe_entity_copy(uint64_t entity, uint64_t world, uint64_t paren
         const std::uint32_t copy = fbe::scene::make_entity(world_index, entities.kind[original]);
         entities.name[copy] = entities.name[original];
         entities.hidden[copy] = entities.hidden[original];
+        entities.undrawn[copy] = entities.undrawn[original];
         entities.position[copy] = entities.position[original];
         entities.rotation[copy] = entities.rotation[original];
         entities.scale[copy] = entities.scale[original];

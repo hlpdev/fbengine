@@ -266,7 +266,7 @@ bool gather_casters(const scene::camera_t& camera, const scene::view_t& view, st
     };
     const auto casts = [&](std::uint32_t entity) {
         return s.entities.world[entity] == world && s.entities.casts_shadows[entity] &&
-               scene::showing(entity);
+               scene::drawn(entity);
     };
     for (const scene::mesh_t& mesh : s.meshes) {
         if (mesh.geometry == none || !casts(mesh.entity) || mesh.tint[3] < 1.0F) {

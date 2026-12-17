@@ -415,6 +415,8 @@ struct entities_t {
     std::vector<std::vector<std::uint32_t>> children;
     std::vector<std::string> name;
     std::vector<bool> hidden;
+    // Not drawn, though it's still solid: fbe_entity_set_drawn.
+    std::vector<bool> undrawn;
 
     // The transform in the parent's space, and in the world's, which is worked out again only once
     // something above it or it moved: a moved entity marks itself and what's under it, and stops at
@@ -792,6 +794,8 @@ void fit_target_box(morph_target_t& target);
 const bvh_t& geometry_tree(std::uint32_t geometry);
 /// Whether an entity and every entity above it are shown.
 bool showing(std::uint32_t entity);
+/// Whether an entity and every entity above it are shown and drawn.
+bool drawn(std::uint32_t entity);
 /// The box in the world around a box in an entity's space, through its world matrix.
 void world_box(std::uint32_t entity, vec3_t local_min, vec3_t local_max, vec3_t& world_min,
                vec3_t& world_max);

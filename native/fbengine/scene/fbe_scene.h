@@ -360,6 +360,15 @@ FBE_API bool fbe_entity_set_hidden(uint64_t entity, bool hidden);
 FBE_API bool fbe_entity_hidden(uint64_t entity);
 // Whether it and every entity above it are shown: what the scene draws, collides, and picks.
 FBE_API bool fbe_entity_showing(uint64_t entity);
+// Stops drawing an entity and what's under it, or draws it again, which leaves it solid: what's
+// not drawn still collides, picks, blocks sight, and takes decals, but casts no shadow and
+// occludes nothing, and a mirror that's not drawn reflects nothing; a light or camera under it
+// works on. A new entity is drawn, and a copy as its original.
+FBE_API bool fbe_entity_set_drawn(uint64_t entity, bool drawn);
+// Whether the entity itself is drawn, as fbe_entity_set_drawn set it.
+FBE_API bool fbe_entity_drawn(uint64_t entity);
+// Whether it's drawn: it and every entity above it shown and drawn.
+FBE_API bool fbe_entity_drawing(uint64_t entity);
 
 // An entity's transform, in FBE_SPACE_LOCAL, its parent's space, or FBE_SPACE_WORLD. Its matrix
 // scales, then turns, then moves; in the world, it's its parent's times its own. Its world rotation

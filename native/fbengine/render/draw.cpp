@@ -1098,7 +1098,7 @@ bool draw_camera(std::uint32_t slot, float tween) {
     for (std::uint32_t entity = 0; entity < s.entities.slots.size(); ++entity) {
         if (s.entities.slots.find(s.entities.slots.handle(entity)) &&
             s.entities.kind[entity] == FBE_ENTITY_MIRROR && s.entities.world[entity] == world &&
-            scene::showing(entity)) {
+            scene::drawn(entity)) {
             scene::view_t reflected;
             const mat4_t mirror = tweened.pose(entity).matrix;
             if (reflected_view(view, mirror, reflected)) {
