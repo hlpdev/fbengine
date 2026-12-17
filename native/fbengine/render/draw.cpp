@@ -950,7 +950,7 @@ void start_post_pipelines(const scene::camera_t& camera, const after_t& after) {
         wanted.push_back(occlusion_pipeline("occlusionMain"));
         wanted.push_back(occlusion_pipeline("blurMain"));
     }
-    if (camera.hdr) {
+    if (toned(camera)) {
         if (after.temporal) {
             wanted.push_back(resolve_pipeline());
         }
@@ -964,7 +964,9 @@ void start_post_pipelines(const scene::camera_t& camera, const after_t& after) {
         wanted.push_back(
             after.read_after
                 ? tonemap_pipeline(camera, after.picture_format, VK_SAMPLE_COUNT_1_BIT, true)
-                : tonemap_pipeline(camera, after.target_format, after.samples, false));
+                : tonemap_pipeline(camera,
+                                   camera.stored_values ? after.drawn_format : after.target_format,
+                                   after.samples, false));
     }
     if (camera.fxaa) {
         wanted.push_back(fxaa_pipeline(camera, after.drawn_format, after.samples));
@@ -1029,7 +1031,9 @@ bool draw_camera(std::uint32_t slot, float tween) {
                                             camera.fxaa ? VK_SAMPLE_COUNT_1_BIT : samples,
                                             picture.format, camera.fxaa);
     const bool read_after = !passes.empty() || camera.fxaa;
-    const bool aside = camera.hdr || read_after;
+    // An HDR camera's picture, and one in stored values brightened, go through the tonemap's pass.
+    const bool tones = toned(camera);
+    const bool aside = tones || read_after;
     VkFormat format = drawn_format;
     if (aside) {
         format = camera.hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : picture.format;
@@ -1208,14 +1212,14 @@ bool draw_camera(std::uint32_t slot, float tween) {
         .samples = static_cast<std::uint32_t>(samples),
         // Its tonemap reads them, but for temporal antialiasing's, which reads what they resolve
         // to.
-        .reads_samples = camera.hdr && !temporal,
+        .reads_samples = tones && !temporal,
     };
     if (aside && !gpu::reserve_transient(image_target)) {
         return false;
     }
     // What's read and what's written of them at once: what the camera's done, by the tonemap or
     // being drawn there, and each that follows it.
-    const std::size_t pictures = (camera.hdr || samples == VK_SAMPLE_COUNT_1_BIT ? 1U : 0U) +
+    const std::size_t pictures = (tones || samples == VK_SAMPLE_COUNT_1_BIT ? 1U : 0U) +
                                  (passes.empty() ? 0U : passes.size() - 1U) +
                                  (!passes.empty() && camera.fxaa ? 1U : 0U);
     if (read_after && pictures > 0 &&
@@ -1244,14 +1248,15 @@ bool draw_camera(std::uint32_t slot, float tween) {
         return drawn;
     }
     gpu::resource_t done = image;
-    if (camera.hdr) {
+    if (tones) {
         const gpu::resource_t resolved =
             temporal ? add_resolve(*history, camera, view, image, prepass, *pass) : image;
         if (resolved == gpu::no_resource) {
             return false;
         }
         if (!read_after) {
-            return add_post_passes(camera, resolved, into, full_size, target_format, samples,
+            return add_post_passes(camera, resolved, into, full_size,
+                                   camera.stored_values ? drawn_format : target_format, samples,
                                    pass->scissor);
         }
         done = gpu::transient_resource(picture.target);

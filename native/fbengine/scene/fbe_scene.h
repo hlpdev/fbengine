@@ -588,7 +588,10 @@ FBE_API bool fbe_camera_fxaa(uint64_t camera);
 // between its texels is by their light; one made linear filters what's stored. PBR materials are
 // shaded in linear light, ambient occlusion on them too, and the color they end with is encoded.
 // Its clear color's what it is on any camera, and its sky. There's no tonemap, and false for an
-// HDR camera, so temporal antialiasing, which is an HDR camera's, does nothing. Into a target of
+// HDR camera, so temporal antialiasing, which is an HDR camera's, does nothing. Its exposure
+// multiplies what's stored, white past white, and its gamma raises that to one over it, as a
+// game's brightness setting wants, through an image of its own, as an HDR camera's are; at 1 and 1,
+// as at first, it draws straight into its target. Into a target of
 // sRGB bytes, the screen too, or of linear ones, those bytes are what it draws.
 FBE_API bool fbe_camera_set_stored_values(uint64_t camera, bool on);
 FBE_API bool fbe_camera_stored_values(uint64_t camera);

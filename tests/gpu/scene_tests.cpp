@@ -9296,6 +9296,7 @@ TEST_CASE("a tonemap reads the samples its image has, whatever its target draws"
     const scene_t scene;
     constexpr std::uint32_t side = 32;
     fbe::scene::camera_t camera;
+    camera.hdr = true;
     camera.tonemap = FBE_TONEMAP_REINHARD;
     const VkRect2D all{ .offset = {}, .extent = { .width = side, .height = side } };
     const float whole = through(FBE_TONEMAP_REINHARD, 100.0F);
@@ -9325,6 +9326,7 @@ TEST_CASE("a tonemap reads the samples its image has, whatever its target draws"
 TEST_CASE("a tonemap's samples are moved for it, where it reads them", "[gpu][scene]") {
     const scene_t scene;
     fbe::scene::camera_t camera;
+    camera.hdr = true;
     camera.tonemap = FBE_TONEMAP_REINHARD;
     const auto barriers_at = [&camera](std::uint32_t side) {
         const std::uint64_t flat =
@@ -14298,6 +14300,56 @@ TEST_CASE("fxaa in stored values softens by what's stored", "[gpu][scene]") {
     }
     CHECK(fbe_gpu_validation_errors() == 0);
     fbe_material_release(paint);
+}
+
+// In stored values, a camera's exposure and gamma are of what's stored, as a game's brightness
+// option in DirectX 7 was: half grey, stored 188, times 1.25 is 235, and raised to one over 2 is
+// 219; at 1 and 1 its picture goes straight into its target, through nothing more.
+TEST_CASE("a camera in stored values is brightened by its exposure and gamma", "[gpu][scene]") {
+    const scene_t scene;
+    require(fbe_camera_set_stored_values(scene.camera, true));
+    require(fbe_camera_set_clear_color(scene.camera, 0.0F, 0.0F, 0.0F, 1.0F));
+    (void)wall(scene.world, -3.0F, 1.0F, unlit(0.5F, 0.5F, 0.5F));
+    CHECK(std::ranges::count(passes_of(scene), std::string_view("tonemap")) == 0);
+    CHECK(near(middle(scene.drawn()), { 188, 188, 188 }, 1));
+    require(fbe_camera_set_exposure(scene.camera, 1.25F));
+    CHECK(std::ranges::count(passes_of(scene), std::string_view("tonemap")) == 1);
+    CHECK(near(middle(scene.drawn()), { 235, 235, 235 }, 1));
+    require(fbe_camera_set_exposure(scene.camera, 1.0F));
+    require(fbe_camera_set_gamma(scene.camera, 2.0F));
+    CHECK(near(middle(scene.drawn()), { 219, 219, 219 }, 1));
+    // Past white, it's white; and what's around the wall, cleared black, stays black.
+    require(fbe_camera_set_exposure(scene.camera, 3.0F));
+    const fbe::golden::frame_t bright = scene.drawn();
+    CHECK(near(middle(bright), { 255, 255, 255 }, 1));
+    CHECK(near(pixel(bright, 1, 1), { 0, 0, 0 }, 0));
+    SECTION("with FXAA after it") {
+        require(fbe_camera_set_fxaa(scene.camera, true));
+        CHECK(near(middle(scene.drawn()), { 255, 255, 255 }, 1));
+    }
+    SECTION("prepared, compiling nothing at its frame") {
+        require(fbe_render_prepare(scene.camera));
+        const std::uint64_t ticket = fbe_render_prepared();
+        REQUIRE(ticket != 0);
+        bool handed = false;
+        for (int waited = 0; waited < 60'000 && !handed; ++waited) {
+            fbe_jobs_hand_over();
+            for (std::int32_t i = 0; i < fbe_jobs_finished_count(); ++i) {
+                handed = handed || fbe_jobs_finished_at(i) == ticket;
+            }
+            fbe_jobs_forget_finished();
+            if (!handed) {
+                SDL_Delay(1);
+            }
+        }
+        REQUIRE(handed);
+        fbe_gpu_set_pipeline_log(true);
+        (void)scene.drawn();
+        const std::string logged = fbe_gpu_take_pipeline_log();
+        fbe_gpu_set_pipeline_log(false);
+        CHECK(logged.empty());
+    }
+    CHECK(fbe_gpu_validation_errors() == 0);
 }
 
 // What it returns is in light whichever way the camera draws, so half of 0.5 over black is 0.25 in

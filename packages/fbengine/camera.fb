@@ -392,7 +392,9 @@ Public Final Class Camera Extends Entity
         If !fbe_camera_reset_history(Live("ResetHistory")) Then Failed("ResetHistory")
     End Method
 
-    /// Sets what an HDR camera's light is multiplied by, 1 at first. Below 0, or not finite, panics.
+    /// Sets what an HDR camera's light is multiplied by, 1 at first; in stored values, what's
+    /// stored, as DirectX 7's brightness was, so 0.5 at 2 is 1, and past white is white. Below 0,
+    /// or not finite, panics.
     @Limits(0)
     @MainThread @PanicsAtCaller
     Public Method SetExposure(exposure: Float)
@@ -414,7 +416,8 @@ Public Final Class Camera Extends Entity
     Public Method Tonemap(): Tonemap => fbe_camera_tonemap(Live("Tonemap")) As Tonemap
 
     /// Sets what an HDR camera's color's raised to one over, last of all, as a game's brightness
-    /// setting wants: 1 at first. 0 or below, or too small to take one over, or not finite, panics.
+    /// setting wants: 1 at first; in stored values, what's stored is, after its exposure. 0 or
+    /// below, or too small to take one over, or not finite, panics.
     @Limits(0.000001)
     @MainThread @PanicsAtCaller
     Public Method SetGamma(gamma: Float)

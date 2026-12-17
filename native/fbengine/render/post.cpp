@@ -435,10 +435,15 @@ gpu::pipeline_desc_t bloom_pipeline(std::string_view entry) {
 }
 
 std::size_t bloom_level_count(const scene::camera_t& camera, VkRect2D scissor) {
-    return camera.bloom_intensity > 0.0F
+    return camera.hdr && camera.bloom_intensity > 0.0F
                ? bloom_levels({ .width = scissor.extent.width, .height = scissor.extent.height })
                      .size()
                : 0U;
+}
+
+bool toned(const scene::camera_t& camera) {
+    return camera.hdr ||
+           (camera.stored_values && (camera.exposure != 1.0F || camera.gamma != 1.0F));
 }
 
 gpu::pipeline_desc_t tonemap_pipeline(const scene::camera_t& camera, VkFormat format,
@@ -466,13 +471,15 @@ bool add_post_passes(const scene::camera_t& camera, gpu::resource_t image, gpu::
     if (pipeline == VK_NULL_HANDLE) {
         return false;
     }
-    const tonemap_data_t data{
+    // In stored values, what's stored is only multiplied and raised: no curve, and no grade,
+    // which are an HDR camera's.
+    tonemap_data_t data{
         .width = static_cast<float>(size.width),
         .height = static_cast<float>(size.height),
         .sampler = gpu::sampler_2d_index(FBE_TEXTURE_NEAREST, false),
         .exposure = camera.exposure,
         .gamma = camera.gamma,
-        .kind = static_cast<std::uint32_t>(camera.tonemap),
+        .kind = static_cast<std::uint32_t>(camera.hdr ? camera.tonemap : FBE_TONEMAP_NONE),
         .bloom_sampler = gpu::sampler_2d_index(FBE_TEXTURE_LINEAR, false),
         .bloom_intensity = bloom != gpu::no_resource ? camera.bloom_intensity : 0.0F,
         .slope = { camera.grade_slope[0], camera.grade_slope[1], camera.grade_slope[2],
@@ -483,6 +490,11 @@ bool add_post_passes(const scene::camera_t& camera, gpu::resource_t image, gpu::
                         static_cast<float>(scissor.extent.width),
                         static_cast<float>(scissor.extent.height), },
     };
+    if (!camera.hdr) {
+        data.slope = { 1.0F, 1.0F, 1.0F, 1.0F };
+        data.offset = {};
+        data.power = { 1.0F, 1.0F, 1.0F, 0.0F };
+    }
     std::vector<std::pair<gpu::resource_t, gpu::use_t>> uses{ { image, gpu::use_t::SAMPLED } };
     // Its image's samples, whatever its target draws, which needn't be as many.
     const std::uint32_t image_samples = gpu::resource_samples(image);
@@ -497,6 +509,7 @@ bool add_post_passes(const scene::camera_t& camera, gpu::resource_t image, gpu::
         .colors = { {
             .target = into,
             .clear = into_nothing,
+            .stored = camera.stored_values,
         }, },
         .uses = std::move(uses),
         .record =

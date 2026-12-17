@@ -389,6 +389,10 @@ gpu::pipeline_desc_t tonemap_pipeline(const scene::camera_t& camera, VkFormat fo
 gpu::pipeline_desc_t fxaa_pipeline(const scene::camera_t& camera, VkFormat format,
                                    VkSampleCountFlagBits samples);
 
+/// Whether a camera's picture goes through the tonemap's pass: an HDR camera's always, and one in
+/// stored values whose exposure or gamma isn't 1, which then multiply and raise what's stored.
+bool toned(const scene::camera_t& camera);
+
 /// Adds a camera's FXAA, from a picture done but for it: false, with fbe_error's why, if it can't.
 bool add_fxaa(const scene::camera_t& camera, gpu::resource_t image, gpu::resource_t into,
               VkExtent2D size, VkFormat format, VkSampleCountFlagBits samples, VkRect2D scissor);
