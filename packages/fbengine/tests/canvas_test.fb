@@ -284,6 +284,31 @@ Function ACanvasDrawsText() Throws GraphicsError, IOError
     font.Free()
 End Function
 
+// Text is placed in a canvas's own pixels: a texture's a pixel to a unit of a font's size, and the
+// screen as many as its render size over the window's, so text measured there is that many times
+// the font's Measure.
+@Test
+Function ACanvasMeasuresTextInItsOwnPixels() Throws GraphicsError, IOError
+    If NoGpu() Then Skip("no GPU here")
+    If TestFonts() == "" Then Skip("no test fonts here")
+    Window.SetHeadless(True)
+    Local font = Try Font.Load("{TestFonts()}/OpenSans-Regular.ttf", 16.0)
+    Local units = font.Measure("Main menu")
+    Try Graphics(32, 16)
+    Defer EndGraphics()
+    Screen.SetSize(64, 32)
+    Defer Screen.SetSize(0, 0)
+    Local screen = Screen.Canvas()
+    Expect(screen.TextScale() == 2.0)
+    Local measured = screen.MeasureText(font, "Main menu")
+    Expect(Abs(measured.x - units.x * 2.0) <= 2.0 && Abs(measured.y - units.y * 2.0) <= 2.0)
+    Local target = Try Texture.Target(8, 8, TextureFormat.RGBA8_LINEAR)
+    Local canvas = Canvas(target)
+    Expect(canvas.TextScale() == 1.0)
+    Expect(Abs(canvas.MeasureText(font, "Main menu").x - units.x) <= 1.0)
+    font.Free()
+End Function
+
 // Text ends at its first "\0": what's past it isn't drawn or measured.
 @Test
 Function TextEndsAtANul() Throws GraphicsError, IOError
