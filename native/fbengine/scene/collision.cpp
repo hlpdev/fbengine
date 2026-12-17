@@ -21,6 +21,8 @@
 #include <cstdint>
 #include <format>
 #include <numbers>
+#include <span>
+#include <utility>
 #include <vector>
 
 namespace fbe::scene {
@@ -76,18 +78,86 @@ std::uint32_t depth_of(std::uint32_t entity) {
     return depth;
 }
 
-/// Where a move ended, and what it touched, with the targets' indices.
+/// Where a move ended, and what it touched, with the targets' entities.
 struct result_t {
     vec3_t end;
     std::vector<contact_t> contacts;
     std::vector<std::uint32_t> touched;
 };
 
+bool same(vec3_t a, vec3_t b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
 /// What every move reads: the world's rules and targets.
 struct snapshot_t {
     const world_t* world = nullptr;
-    std::vector<target_t> targets;
+    std::span<const target_t> targets;
 };
+
+/// What a target was built from at a collide, and what it was, by its entity's slot, so the next
+/// collide of its World builds it again only if one of those changed: the entity, its kind,
+/// matrix, collider, where it's touched, and its geometry or terrain and their version.
+struct kept_target_t {
+    std::uint64_t world = 0;
+    std::uint64_t call = 0;
+    std::uint64_t made = 0;
+    std::int32_t kind = 0;
+    mat4_t matrix;
+    std::int32_t group = 0;
+    std::int32_t shape = 0;
+    float horizontal = 0.0F;
+    float vertical = 0.0F;
+    vec3_t box_min;
+    vec3_t box_max;
+    vec3_t center;
+    std::uint64_t shaped_by = 0;
+    std::uint64_t version = 0;
+    /// The collide it was last built at.
+    std::uint64_t built = 0;
+    target_t target;
+};
+
+/// A mover's last move, by its entity's slot: what it was, and where it ended and what it touched.
+struct kept_move_t {
+    std::uint64_t world = 0;
+    std::uint64_t call = 0;
+    std::uint64_t made = 0;
+    mover_t mover;
+    result_t result;
+};
+
+/// What a World's last collide had: its targets in the order moves read them, each's place there
+/// by its entity's slot, and the rules its moves went by, so the next can tell what changed.
+struct world_kept_t {
+    std::uint64_t world = 0;
+    std::uint64_t call = 0;
+    std::vector<target_t> targets;
+    std::vector<std::uint32_t> order;
+    std::vector<std::pair<std::uint32_t, std::int32_t>> collisions;
+    std::int32_t iterations = 0;
+    float skin = 0.0F;
+};
+
+/// What collides keep, by World and entity slot. Never freed, as the scratches aren't; only the
+/// main thread has it, but for the moves' results, each written by its own move.
+struct kept_t {
+    std::vector<world_kept_t> worlds;
+    std::vector<kept_target_t> targets;
+    std::vector<kept_move_t> moves;
+};
+
+kept_t& kept() {
+    static kept_t& made = *new kept_t();
+    return made;
+}
+
+/// Whether a mover that would move as its last move did goes by that move again, not working it
+/// out, when nothing it could touch changed; and how many moves the last collide worked out and
+/// targets it built again.
+bool keeping_moves = true;
+std::size_t moves_worked = 0;
+std::size_t targets_built = 0;
 
 std::uint32_t pair_of(std::int32_t source, std::int32_t target) {
     return (static_cast<std::uint32_t>(source) << 16U) | static_cast<std::uint32_t>(target);
@@ -216,14 +286,28 @@ void add_triangle(nearby_t& nearby, std::array<vec3_t, 3> corners, float squash,
     nearby.triangles.push_back(triangle);
 }
 
+/// How far past its move a mover gathers: its radius and twice the skin, for the ground it rests
+/// on.
+float reach_of(const snapshot_t& snapshot, const mover_t& mover) {
+    return length(mover.to - mover.from) + std::fmax(mover.horizontal, mover.vertical) +
+           (2.0F * snapshot.world->collision_skin);
+}
+
+/// The box a mover gathers what's in, in the world: only a target whose box meets it can touch it.
+void window_of(const mover_t& mover, float reach, vec3_t& low, vec3_t& high) {
+    const vec3_t lift(0.0F, mover.step, 0.0F);
+    low = least(mover.from, mover.to) - vec3_t(reach, reach, reach);
+    high = greatest(mover.from, mover.to) + vec3_t(reach, reach, reach) + lift;
+}
+
 /// Everything a mover could touch within `reach` of its start, in `nearby`, what it had cleared.
 void gather(const snapshot_t& snapshot, const mover_t& mover, float reach, nearby_t& nearby) {
     nearby.triangles.clear();
     nearby.ellipsoids.clear();
     const float squash = mover.horizontal / mover.vertical;
-    const vec3_t lift(0.0F, mover.step, 0.0F);
-    const vec3_t low = least(mover.from, mover.to) - vec3_t(reach, reach, reach);
-    const vec3_t high = greatest(mover.from, mover.to) + vec3_t(reach, reach, reach) + lift;
+    vec3_t low;
+    vec3_t high;
+    window_of(mover, reach, low, high);
     for (std::uint32_t t = 0; t < snapshot.targets.size(); ++t) {
         const target_t& target = snapshot.targets[t];
         // Out of reach first, which most are: it's cheaper than finding the pair's response.
@@ -544,11 +628,7 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
     const float squash = mover.horizontal / mover.vertical;
     const auto into = [squash](vec3_t p) { return vec3_t(p.x, p.y * squash, p.z); };
     const auto out = [squash](vec3_t p) { return vec3_t(p.x, p.y / squash, p.z); };
-    // Past the move by its radius and twice the skin, for the ground it rests on.
-    const float reach = length(mover.to - mover.from) +
-                        std::fmax(mover.horizontal, mover.vertical) +
-                        (2.0F * snapshot.world->collision_skin);
-    gather(snapshot, mover, reach, nearby);
+    gather(snapshot, mover, reach_of(snapshot, mover), nearby);
     const vec3_t start = into(mover.from);
     const vec3_t wanted = into(mover.to) - start;
     // No slide along what's steeper than ground takes a mover higher than its move rises, and its
@@ -619,7 +699,7 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
             contact.triangle = static_cast<std::int32_t>(hit.origin.triangle);
         }
         result.contacts.push_back(contact);
-        result.touched.push_back(hit.target);
+        result.touched.push_back(target.entity);
     }
     return result;
 }
@@ -635,12 +715,100 @@ bool moves(const world_t& world, std::int32_t group) {
     });
 }
 
+/// Whether two boxes meet, as gather has it: one that isn't apart from the other, NaN and all.
+bool meet(vec3_t min, vec3_t max, vec3_t low, vec3_t high) {
+    const bool apart = max.x < low.x || min.x > high.x || max.y < low.y || min.y > high.y ||
+                       max.z < low.z || min.z > high.z;
+    return !apart;
+}
+
+/// Whether a mover moves as it did at its World's last collide, so it ends as it did then.
+bool moves_as(const mover_t& mover, const mover_t& last) {
+    return mover.group == last.group && same(mover.from, last.from) && same(mover.to, last.to) &&
+           mover.horizontal == last.horizontal && mover.vertical == last.vertical &&
+           mover.step == last.step && mover.ground == last.ground;
+}
+
+/// Builds an entity's target as its collider and kind say, into `target`, with `shape` worked out
+/// already and `center` where an ellipsoid's touched.
+void build_target(std::uint32_t entity, std::int32_t shape, std::uint32_t geometry, vec3_t center,
+                  target_t& target) {
+    scene_t& s = scene();
+    const entities_t& entities = s.entities;
+    const collider_t& collider = entities.colliders[entity];
+    target = target_t();
+    target.entity = entity;
+    target.group = collider.group;
+    target.matrix = entities.world_matrix[entity];
+    target.invertible = inverse_affine(target.matrix, target.into);
+    target.mirrored = mirrors(target.matrix);
+    target.horizontal = collider.horizontal;
+    target.vertical = collider.vertical;
+    target.shape = shape;
+    if (shape == FBE_COLLISION_ELLIPSOID) {
+        target.center = center;
+        const vec3_t radii(collider.horizontal, collider.vertical, collider.horizontal);
+        target.min = target.center - radii;
+        target.max = target.center + radii;
+    } else if (shape == terrain_shape) {
+        vec3_t min;
+        vec3_t max;
+        terrain_bounds(s.terrains[entities.component[entity]], min, max);
+        world_box(entity, min, max, target.min, target.max);
+    } else if (shape == plane_shape) {
+        // Everywhere: every move's box is over some of it.
+        target.min = vec3_t(-INFINITY, -INFINITY, -INFINITY);
+        target.max = vec3_t(INFINITY, INFINITY, INFINITY);
+    } else if (shape == FBE_COLLISION_BOX) {
+        world_box(entity, collider.box_min, collider.box_max, target.min, target.max);
+    } else {
+        target.geometry = geometry;
+        vec3_t min;
+        vec3_t max;
+        geometry_bounds(geometry, min, max);
+        world_box(entity, min, max, target.min, target.max);
+        // Built now, since the moves only read it.
+        geometry_tree(geometry);
+    }
+}
+
+/// Moves a World's movers, each from where its last move ended to where it is, as their groups'
+/// rules say, against a snapshot of its targets. What a collide works out is kept for the next:
+/// each target, built again only when what it's built from changed, and each move, which a mover
+/// that moves as it did then, as one standing still does, goes by again when no target whose box
+/// meets what it gathers changed, came, or went, so a still crowd costs little.
 void collide(std::uint32_t world_slot) {
     scene_t& s = scene();
     entities_t& entities = s.entities;
     const world_t& world = s.worlds[world_slot];
-    snapshot_t snapshot;
-    snapshot.world = &world;
+    kept_t& keep = kept();
+    if (keep.worlds.size() <= world_slot) {
+        keep.worlds.resize(std::size_t{ world_slot } + 1);
+    }
+    if (keep.targets.size() < entities.slots.size()) {
+        keep.targets.resize(entities.slots.size());
+        keep.moves.resize(entities.slots.size());
+    }
+    world_kept_t& here = keep.worlds[world_slot];
+    const std::uint64_t handle = s.world_slots.handle(world_slot);
+    if (here.world != handle) {
+        here = world_kept_t();
+        here.world = handle;
+    }
+    const std::uint64_t call = ++here.call;
+    // A move goes as its last did only by the rules it went by.
+    const bool as_last = keeping_moves && here.collisions == world.collisions &&
+                         here.iterations == world.collision_iterations &&
+                         here.skin == world.collision_skin;
+    here.collisions = world.collisions;
+    here.iterations = world.collision_iterations;
+    here.skin = world.collision_skin;
+    targets_built = 0;
+
+    // The boxes of the targets that changed, came, or went, where they were and are.
+    std::vector<std::pair<vec3_t, vec3_t>> changed;
+    std::vector<std::uint32_t> members;
+    bool came = false;
     std::vector<mover_t> movers;
     for (std::uint32_t entity = 0; entity < entities.slots.size(); ++entity) {
         if (!entities.slots.find(entities.slots.handle(entity)) ||
@@ -673,21 +841,14 @@ void collide(std::uint32_t world_slot) {
             });
         }
 
-        target_t target;
-        target.entity = entity;
-        target.group = collider.group;
-        target.matrix = entities.world_matrix[entity];
-        target.invertible = inverse_affine(target.matrix, target.into);
-        target.mirrored = mirrors(target.matrix);
-        target.horizontal = collider.horizontal;
-        target.vertical = collider.vertical;
         std::int32_t shape = collider.shape;
-        const bool mesh = entities.kind[entity] == FBE_ENTITY_MESH;
+        const std::int32_t kind = entities.kind[entity];
+        const bool mesh = kind == FBE_ENTITY_MESH;
         const std::uint32_t geometry = mesh ? s.meshes[entities.component[entity]].geometry : none;
-        if (entities.kind[entity] == FBE_ENTITY_PLANE &&
+        if (kind == FBE_ENTITY_PLANE &&
             (shape == FBE_COLLISION_AUTO || shape == FBE_COLLISION_MESH)) {
             shape = plane_shape;
-        } else if (entities.kind[entity] == FBE_ENTITY_TERRAIN &&
+        } else if (kind == FBE_ENTITY_TERRAIN &&
                    (shape == FBE_COLLISION_AUTO || shape == FBE_COLLISION_MESH)) {
             shape = terrain_shape;
         } else if (shape == FBE_COLLISION_AUTO) {
@@ -696,46 +857,115 @@ void collide(std::uint32_t world_slot) {
         if (shape == FBE_COLLISION_MESH && geometry == none) {
             continue;
         }
-        target.shape = shape;
-        if (shape == FBE_COLLISION_ELLIPSOID) {
-            // A mover is touched where its last move ended.
-            target.center = moving ? collider.previous : position;
-            const vec3_t radii(collider.horizontal, collider.vertical, collider.horizontal);
-            target.min = target.center - radii;
-            target.max = target.center + radii;
+        // A mover is touched where its last move ended.
+        const vec3_t center = moving ? collider.previous : position;
+        std::uint64_t shaped_by = 0;
+        std::uint64_t version = 0;
+        if (shape == FBE_COLLISION_MESH) {
+            shaped_by = s.geometry_slots.handle(geometry);
+            version = s.geometries[geometry].version;
         } else if (shape == terrain_shape) {
-            vec3_t min;
-            vec3_t max;
-            terrain_bounds(s.terrains[entities.component[entity]], min, max);
-            world_box(entity, min, max, target.min, target.max);
-        } else if (shape == plane_shape) {
-            // Everywhere: every move's box is over some of it.
-            target.min = vec3_t(-INFINITY, -INFINITY, -INFINITY);
-            target.max = vec3_t(INFINITY, INFINITY, INFINITY);
-        } else if (shape == FBE_COLLISION_BOX) {
-            world_box(entity, collider.box_min, collider.box_max, target.min, target.max);
-        } else {
-            target.geometry = geometry;
-            vec3_t min;
-            vec3_t max;
-            geometry_bounds(geometry, min, max);
-            world_box(entity, min, max, target.min, target.max);
-            // Built now, since the moves only read it.
-            geometry_tree(geometry);
+            version = s.terrains[entities.component[entity]].version;
         }
-        snapshot.targets.push_back(target);
+        const mat4_t& matrix = entities.world_matrix[entity];
+        kept_target_t& was = keep.targets[entity];
+        const std::uint64_t made = entities.made[entity];
+        members.push_back(entity);
+        const bool member = was.world == handle && was.call + 1 == call && was.made == made;
+        came = came || !member;
+        // An ellipsoid's touched by its center and radii alone, so it's only as it was while it
+        // stands, however it's turned.
+        const bool ellipsoid = shape == FBE_COLLISION_ELLIPSOID;
+        if (keeping_moves && member && was.kind == kind &&
+            (ellipsoid || was.matrix.m == matrix.m) && was.group == collider.group &&
+            was.shape == shape && was.horizontal == collider.horizontal &&
+            was.vertical == collider.vertical && same(was.box_min, collider.box_min) &&
+            same(was.box_max, collider.box_max) && same(was.center, center) &&
+            was.shaped_by == shaped_by && was.version == version) {
+            was.call = call;
+            continue;
+        }
+        build_target(entity, shape, geometry, center, was.target);
+        was.world = handle;
+        was.call = call;
+        was.built = call;
+        was.made = made;
+        was.kind = kind;
+        was.matrix = matrix;
+        was.group = collider.group;
+        was.shape = shape;
+        was.horizontal = collider.horizontal;
+        was.vertical = collider.vertical;
+        was.box_min = collider.box_min;
+        was.box_max = collider.box_max;
+        was.center = center;
+        was.shaped_by = shaped_by;
+        was.version = version;
+        changed.emplace_back(was.target.min, was.target.max);
+        ++targets_built;
+    }
+    // Where each that was there last time and isn't as it was then was.
+    bool went = false;
+    for (std::size_t i = 0; i < here.order.size(); ++i) {
+        const kept_target_t& now = keep.targets[here.order[i]];
+        const bool there = now.world == handle && now.call == call;
+        went = went || !there;
+        if (!there || now.built == call) {
+            changed.emplace_back(here.targets[i].min, here.targets[i].max);
+        }
     }
     // As the entities were made, not as their slots are, which frees elsewhere reuse: touches that
     // tie go by the targets' order, and contacts come in the movers'.
-    std::ranges::stable_sort(snapshot.targets, {}, [&entities](const target_t& target) {
-        return entities.made[target.entity];
-    });
+    if (came || went) {
+        std::ranges::stable_sort(
+            members, {}, [&entities](std::uint32_t entity) { return entities.made[entity]; });
+        here.order = std::move(members);
+        here.targets.resize(here.order.size());
+        for (std::size_t i = 0; i < here.order.size(); ++i) {
+            here.targets[i] = keep.targets[here.order[i]].target;
+        }
+    } else if (targets_built != 0) {
+        for (std::size_t i = 0; i < here.order.size(); ++i) {
+            const kept_target_t& now = keep.targets[here.order[i]];
+            if (now.built == call) {
+                here.targets[i] = now.target;
+            }
+        }
+    }
     std::ranges::stable_sort(
         movers, {}, [&entities](const mover_t& mover) { return entities.made[mover.entity]; });
 
-    std::vector<result_t> results(movers.size());
-    for_each_move(movers.size(), [&](std::size_t i, nearby_t& nearby) {
-        results[i] = move(snapshot, movers[i], nearby);
+    snapshot_t snapshot;
+    snapshot.world = &world;
+    snapshot.targets = here.targets;
+    // Those that don't move as they did, or near what changed, are worked out; the rest end as
+    // they did.
+    std::vector<std::uint32_t> working;
+    for (std::uint32_t i = 0; i < movers.size(); ++i) {
+        const mover_t& mover = movers[i];
+        kept_move_t& last = keep.moves[mover.entity];
+        const std::uint64_t made = entities.made[mover.entity];
+        bool again = as_last && last.world == handle && last.call + 1 == call &&
+                     last.made == made && moves_as(mover, last.mover);
+        if (again) {
+            vec3_t low;
+            vec3_t high;
+            window_of(mover, reach_of(snapshot, mover), low, high);
+            again = std::ranges::none_of(
+                changed, [&](const auto& box) { return meet(box.first, box.second, low, high); });
+        }
+        last.world = handle;
+        last.call = call;
+        last.made = made;
+        last.mover = mover;
+        if (!again) {
+            working.push_back(i);
+        }
+    }
+    moves_worked = working.size();
+    for_each_move(working.size(), [&](std::size_t i, nearby_t& nearby) {
+        const mover_t& mover = movers[working[i]];
+        keep.moves[mover.entity].result = move(snapshot, mover, nearby);
     });
 
     // Parents first, since moving one takes its children with it: a blocked child's set to its end
@@ -748,17 +978,17 @@ void collide(std::uint32_t world_slot) {
     std::ranges::stable_sort(applying, {}, [&movers](std::uint32_t i) { return movers[i].depth; });
     for (const std::uint32_t i : applying) {
         const mover_t& mover = movers[i];
-        const vec3_t end = results[i].end;
-        if (end.x != mover.to.x || end.y != mover.to.y || end.z != mover.to.z) {
+        const vec3_t end = keep.moves[mover.entity].result.end;
+        if (!same(end, mover.to)) {
             set_world_position(mover.entity, end);
         }
         entities.colliders[mover.entity].previous = end;
     }
-    for (std::size_t i = 0; i < movers.size(); ++i) {
-        const mover_t& mover = movers[i];
+    for (const mover_t& mover : movers) {
+        const result_t& result = keep.moves[mover.entity].result;
         collider_t& collider = entities.colliders[mover.entity];
-        for (std::size_t c = 0; c < results[i].contacts.size(); ++c) {
-            const contact_t& contact = results[i].contacts[c];
+        for (std::size_t c = 0; c < result.contacts.size(); ++c) {
+            const contact_t& contact = result.contacts[c];
             collider.contacts.push_back(contact);
             // What it touched has the contact too, with the mover as its other.
             contact_t theirs = contact;
@@ -766,8 +996,7 @@ void collide(std::uint32_t world_slot) {
             theirs.geometry = 0;
             theirs.surface = -1;
             theirs.triangle = -1;
-            const std::uint32_t touched = snapshot.targets[results[i].touched[c]].entity;
-            entities.colliders[touched].contacts.push_back(theirs);
+            entities.colliders[result.touched[c]].contacts.push_back(theirs);
         }
     }
 }
@@ -804,6 +1033,18 @@ std::size_t move_scratch_count() {
 
 std::size_t moves_run_here() {
     return moves_here;
+}
+
+void set_collide_keeping(bool on) {
+    keeping_moves = on;
+}
+
+std::size_t moves_worked_out() {
+    return moves_worked;
+}
+
+std::size_t targets_built_again() {
+    return targets_built;
 }
 
 } // namespace fbe::scene

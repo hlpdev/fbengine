@@ -37,8 +37,9 @@ void free_world(std::uint64_t world) {
     while (fbe_entity_freed(some.data(), some.size()) != 0) {}
 }
 
-/// Every bit of where the movers end and what they touched.
-std::vector<std::uint32_t> walk(int count) {
+/// Every bit of where the movers end and what they touched; `mixed`, with some standing still,
+/// some stopping, one hidden and shown again, one made partway, and the level changing under them.
+std::vector<std::uint32_t> walk(int count, bool mixed = false) {
     const std::uint64_t world = fbe_world_create();
     fbe_world_set_collision(world, mover_group, mover_group, FBE_RESPONSE_SLIDE);
     fbe_world_set_collision(world, mover_group, level_group, FBE_RESPONSE_SLIDE);
@@ -82,9 +83,36 @@ std::vector<std::uint32_t> walk(int count) {
         const float z = pace(random);
         paces.push_back({ x, -0.05F, z });
     }
+    if (mixed) {
+        for (std::size_t i = 0; i < paces.size(); i += 3) {
+            paces[i] = { 0.0F, 0.0F, 0.0F };
+        }
+    }
     fbe_world_collide(world);
     std::vector<std::uint32_t> bits;
     for (int frame = 0; frame < 60; ++frame) {
+        if (mixed && frame == 20) {
+            for (std::size_t i = 1; i < paces.size(); i += 3) {
+                paces[i] = { 0.0F, 0.0F, 0.0F };
+            }
+        }
+        if (mixed && frame == 25) {
+            fbe_entity_translate(mesh, 0.5F, 0.0F, 0.0F, FBE_SPACE_WORLD);
+        }
+        if (mixed && frame == 30) {
+            fbe_entity_set_hidden(movers[4], true);
+        }
+        if (mixed && frame == 40) {
+            fbe_entity_set_hidden(movers[4], false);
+        }
+        if (mixed && frame == 45) {
+            const std::uint64_t late = fbe_entity_create(world, 0, FBE_ENTITY_PIVOT);
+            fbe_entity_set_collision_group(late, mover_group);
+            fbe_entity_set_collision_radius(late, 0.3F, 0.3F);
+            fbe_entity_set_position(late, 1.25F * 3.0F, 1.0F, 0.6F, FBE_SPACE_WORLD);
+            movers.push_back(late);
+            paces.push_back({ 0.0F, -0.05F, 0.0F });
+        }
         for (std::size_t i = 0; i < movers.size(); ++i) {
             fbe_entity_translate(movers[i], paces[i][0], paces[i][1], paces[i][2], FBE_SPACE_WORLD);
         }
@@ -135,6 +163,79 @@ TEST_CASE("moves come out the same here and on the workers, positions and contac
         CHECK(here == workers);
         CHECK(here == worth);
     }
+}
+
+TEST_CASE("moves gone by again come out as those worked out, as movers stop, come, and go",
+          "[scene]") {
+    std::vector<std::uint32_t> kept;
+    std::vector<std::uint32_t> worked;
+    {
+        const path_t path(fbe::scene::move_path_t::HERE);
+        kept = walk(45, true);
+        fbe::scene::set_collide_keeping(false);
+        worked = walk(45, true);
+        fbe::scene::set_collide_keeping(true);
+    }
+    CHECK(kept == worked);
+}
+
+TEST_CASE("a still crowd works out no moves at a collide, and one that moves only its own",
+          "[scene]") {
+    const path_t path(fbe::scene::move_path_t::HERE);
+    const std::uint64_t world = fbe_world_create();
+    fbe_world_set_collision(world, mover_group, mover_group, FBE_RESPONSE_SLIDE);
+    fbe_world_set_collision(world, mover_group, level_group, FBE_RESPONSE_SLIDE);
+    const std::uint64_t floor = fbe_entity_create(world, 0, FBE_ENTITY_PLANE);
+    fbe_entity_set_collision_group(floor, level_group);
+    std::vector<std::uint64_t> crowd;
+    for (int i = 0; i < 15; ++i) {
+        const std::uint64_t one = fbe_entity_create(world, 0, FBE_ENTITY_PIVOT);
+        fbe_entity_set_collision_group(one, mover_group);
+        fbe_entity_set_collision_radius(one, 0.3F, 0.3F);
+        fbe_entity_set_position(one, 10.0F * static_cast<float>(i), 0.3F, 0.0F, FBE_SPACE_WORLD);
+        crowd.push_back(one);
+    }
+    const auto on_the_floor = [&] {
+        for (const std::uint64_t one : crowd) {
+            std::array<fbe_collision_t, 4> touched{};
+            CHECK(fbe_entity_collisions(one, touched.data(), touched.size()) == 1);
+            CHECK(touched[0].entity == floor);
+        }
+    };
+    fbe_world_collide(world);
+    CHECK(fbe::scene::moves_run_here() == 15);
+    fbe_world_collide(world);
+    // Standing where they were, with nothing near them changed, as they were, ground and all.
+    CHECK(fbe::scene::moves_run_here() == 0);
+    CHECK(fbe::scene::targets_built_again() == 0);
+    on_the_floor();
+    // One stepping: its move, then its move to where it is with it touched there, then nothing.
+    fbe_entity_translate(crowd[7], 0.5F, 0.0F, 0.0F, FBE_SPACE_WORLD);
+    fbe_world_collide(world);
+    CHECK(fbe::scene::moves_worked_out() == 1);
+    CHECK(fbe::scene::targets_built_again() == 0);
+    fbe_world_collide(world);
+    CHECK(fbe::scene::moves_worked_out() == 1);
+    CHECK(fbe::scene::targets_built_again() == 1);
+    fbe_world_collide(world);
+    CHECK(fbe::scene::moves_worked_out() == 0);
+    on_the_floor();
+    // Another walking into one that stands still: that one's touched, as well as on the floor.
+    fbe_entity_set_position(crowd[3], 40.0F, 0.3F, 0.7F, FBE_SPACE_WORLD);
+    fbe_world_collide(world);
+    fbe_world_collide(world);
+    fbe_entity_translate(crowd[3], 0.0F, 0.0F, -0.2F, FBE_SPACE_WORLD);
+    fbe_world_collide(world);
+    std::array<fbe_collision_t, 4> touched{};
+    REQUIRE(fbe_entity_collisions(crowd[4], touched.data(), touched.size()) == 2);
+    // Its own touch comes after the one it's given, as the mover that walked was made first.
+    CHECK(touched[0].entity == crowd[3]);
+    CHECK(touched[1].entity == floor);
+    // The floor going takes it from under them all.
+    fbe_entity_free(floor);
+    fbe_world_collide(world);
+    CHECK(fbe::scene::moves_worked_out() == 15);
+    free_world(world);
 }
 
 TEST_CASE("a long sweep leaves no more than a cap in a thread's scratch", "[scene]") {
