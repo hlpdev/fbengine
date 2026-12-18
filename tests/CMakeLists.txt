@@ -181,14 +181,31 @@ if(FBENGINE_FB_TESTS)
   # asks too.
   file(GLOB fbengine_packages CONFIGURE_DEPENDS LIST_DIRECTORIES true
        "${PROJECT_SOURCE_DIR}/packages/*")
+  set(fbengine_package_environment
+      "FBENGINE_FAKE_SLANGC=$<TARGET_FILE:fbengine_fake_slangc>;FBENGINE_WRONG_SLANGC=$<TARGET_FILE:fbengine_wrong_slangc>;FBENGINE_FAKE_SLANGC_LOG=${CMAKE_CURRENT_BINARY_DIR}/fake_slangc.log;FBENGINE_FAKE_SLANGC_SPV=${CMAKE_CURRENT_BINARY_DIR}/test_shaders/game_shader.spv;FBENGINE_SLANGC=${FBENGINE_SLANGC};FBENGINE_SLANG_ARCHIVE=${fbengine_slang_archive_file};SDL_VIDEO_DRIVER=offscreen;FBENGINE_TEST_FONTS=${harfbuzz_SOURCE_DIR}/test/api/fonts;FBENGINE_OWN_TEST_FONTS=${CMAKE_CURRENT_SOURCE_DIR}/fonts;FBENGINE_PACKAGES=${PROJECT_SOURCE_DIR}/packages")
   foreach(package IN LISTS fbengine_packages)
     if(EXISTS "${package}/project.toml")
       cmake_path(GET package FILENAME name)
       add_test(NAME ${name}.package COMMAND "${FBENGINE_FB}" test "${package}")
-      set_tests_properties(${name}.package PROPERTIES ENVIRONMENT
-                           "FBENGINE_FAKE_SLANGC=$<TARGET_FILE:fbengine_fake_slangc>;FBENGINE_WRONG_SLANGC=$<TARGET_FILE:fbengine_wrong_slangc>;FBENGINE_FAKE_SLANGC_LOG=${CMAKE_CURRENT_BINARY_DIR}/fake_slangc.log;FBENGINE_FAKE_SLANGC_SPV=${CMAKE_CURRENT_BINARY_DIR}/test_shaders/game_shader.spv;FBENGINE_SLANGC=${FBENGINE_SLANGC};FBENGINE_SLANG_ARCHIVE=${fbengine_slang_archive_file};SDL_VIDEO_DRIVER=offscreen;FBENGINE_TEST_FONTS=${harfbuzz_SOURCE_DIR}/test/api/fonts;FBENGINE_OWN_TEST_FONTS=${CMAKE_CURRENT_SOURCE_DIR}/fonts;FBENGINE_PACKAGES=${PROJECT_SOURCE_DIR}/packages")
+      set_tests_properties(${name}.package PROPERTIES ENVIRONMENT "${fbengine_package_environment}"
+                                                      RESOURCE_LOCK ${name}.package)
     endif()
   endforeach()
+
+  # fbengine_tools' download of Slang's slangc: from its stand-in, in a zip and a .tar.gz, and from
+  # the archive the build downloaded. Each has to run here, not skip, as it does in `fb test` alone.
+  set(fbengine_slangc_exact)
+  foreach(test IN ITEMS ACompilerThatIsntTheOneAskedForSaysSo ACompilerDownloadedIsKeptAndRuns
+                        ACompilerDownloadedWrongSaysSo TheReleasesOwnArchiveIsExtractedToRun)
+    list(APPEND fbengine_slangc_exact --exact fbengine_tools.tests.shader_test.${test})
+  endforeach()
+  add_test(NAME fbengine_tools.slangc
+           COMMAND "${FBENGINE_FB}" test --color never "${PROJECT_SOURCE_DIR}/packages/fbengine_tools"
+                   ${fbengine_slangc_exact})
+  set_tests_properties(fbengine_tools.slangc PROPERTIES
+                       ENVIRONMENT "${fbengine_package_environment}"
+                       RESOURCE_LOCK fbengine_tools.package
+                       PASS_REGULAR_EXPRESSION "test result: ok\\. 4 passed. 0 failed. 0 skipped")
 
   # A program that ends with the GPU going, each way it can, and has to end: Windows' ending a process
   # with it going seems to have waited for good on CI. An end of its own stops the GPU first, and says

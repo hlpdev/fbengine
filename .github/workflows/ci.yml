@@ -237,6 +237,10 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then tar -xf native-${{ matrix.target }}.tar; fi
           DYLD_FALLBACK_LIBRARY_PATH="${VULKAN_LIBRARIES:-}" ctest --test-dir build --output-on-failure --stop-on-failure
 
+      # fbengine_tools' download of slangc, which ctest ran above, again, to show each test's line.
+      - name: The slangc download's tests
+        run: ctest --test-dir build -V --no-tests=error -R '^fbengine_tools\.slangc$'
+
       # A real display's modes, and a switch to one: no offscreen driver here, and on Linux a display
       # of Xvfb's. It's registered only by a configure that has FBENGINE_REAL_DISPLAY, and that's never
       # on a person's machine, as it opens a window.
