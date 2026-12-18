@@ -82,6 +82,8 @@ End Struct
 /// load goes.
 Public Final Class AssetLoad
     Package ReadOnly Field Handle: UInt64
+    // How many copies of memory Bytes has handed its bytes over in, which a test counts.
+    Package Field Copies = 0
 
     Package New(handle: UInt64)
         Handle = handle
@@ -140,6 +142,7 @@ Public Final Class AssetLoad
         Unsafe
             Mem.Copy(AddressOf(bytes[0]), fbe_assets_bytes(Handle), size)
         End Unsafe
+        Copies += 1
         Return bytes
     End Method
 
