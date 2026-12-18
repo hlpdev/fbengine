@@ -6,6 +6,7 @@
 #include "vfs/disk.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <system_error>
@@ -53,6 +54,16 @@ bool disk_stamp(const std::filesystem::path& path, std::uint64_t& size, std::int
     written = (static_cast<std::int64_t>(at.tv_sec) * 1'000'000'000) + at.tv_nsec;
     return true;
 #endif
+}
+
+namespace {
+
+std::atomic<std::uint64_t> folder_times{ 0 };
+
+} // namespace
+
+std::uint64_t folder_times_asked() {
+    return folder_times.load(std::memory_order_relaxed);
 }
 
 namespace {
@@ -204,6 +215,7 @@ std::string utf8(const std::filesystem::path& path) {
 }
 
 std::optional<folder_time_t> folder_time(const std::filesystem::path& path) {
+    folder_times.fetch_add(1, std::memory_order_relaxed);
     // FILETIMEs, in 100 ns ticks, which a disk keeps in steps of up to 2 s (FAT's); a folder's is
     // when an entry was last added to it, taken out, or renamed. A junction's or a link's is its
     // target's, as its listing is, which opening it, rather than reading its attributes, gives.
@@ -229,6 +241,30 @@ std::optional<folder_time_t> folder_time(const std::filesystem::path& path) {
     return folder_time_t{ .written = written, .settled = ticks(now) > written + settling };
 }
 
+std::unique_ptr<folder_watch_t> folder_watch_t::open(const std::filesystem::path& path,
+                                                     what_t what) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return nullptr;
+    }
+    const bool all = what == ALL;
+    const DWORD filter = FILE_NOTIFY_CHANGE_DIR_NAME | (all ? FILE_NOTIFY_CHANGE_FILE_NAME : 0);
+    HANDLE handle = FindFirstChangeNotificationW(path.c_str(), all ? TRUE : FALSE, filter);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return nullptr;
+    }
+    return std::unique_ptr<folder_watch_t>(new folder_watch_t(handle));
+}
+
+folder_watch_t::~folder_watch_t() {
+    FindCloseChangeNotification(m_handle);
+}
+
+bool folder_watch_t::changed() const {
+    return WaitForSingleObject(m_handle, 0) != WAIT_TIMEOUT;
+}
+
 std::optional<std::vector<listed_t>> list_folder(const std::filesystem::path& path) {
     WIN32_FIND_DATAW data{};
     HANDLE find = FindFirstFileExW((path / L"*").c_str(), FindExInfoBasic, &data,
@@ -245,12 +281,18 @@ std::optional<std::vector<listed_t>> list_folder(const std::filesystem::path& pa
         std::filesystem::path entry = path / name;
         kind_t kind =
             (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? kind_t::FOLDER : kind_t::FILE;
-        if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        const bool linked = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (linked) {
             kind = followed(entry);
         }
         if (kind != kind_t::NONE) {
             std::string text = utf8(entry.filename());
-            listed.push_back({ .path = std::move(entry), .name = std::move(text), .kind = kind });
+            listed.push_back({
+                .path = std::move(entry),
+                .name = std::move(text),
+                .kind = kind,
+                .linked = linked,
+            });
         }
     } while (FindNextFileW(find, &data) != 0);
     const bool whole = GetLastError() == ERROR_NO_MORE_FILES;
@@ -316,6 +358,7 @@ std::string utf8(const std::filesystem::path& path) {
 }
 
 std::optional<folder_time_t> folder_time(const std::filesystem::path& path) {
+    folder_times.fetch_add(1, std::memory_order_relaxed);
     // Nanoseconds, which a disk keeps in steps of up to 2 s (HFS+'s and ext3's are whole seconds,
     // FAT's two); a folder's is when an entry was last added to it, taken out, or renamed. stat
     // follows a link, so a linked folder's is its target's, as its listing is.
@@ -339,6 +382,17 @@ std::optional<folder_time_t> folder_time(const std::filesystem::path& path) {
     return folder_time_t{ .written = written, .settled = nanoseconds(now) > written + settling };
 }
 
+std::unique_ptr<folder_watch_t> folder_watch_t::open(const std::filesystem::path& /*path*/,
+                                                     what_t /*what*/) {
+    return nullptr;
+}
+
+folder_watch_t::~folder_watch_t() = default;
+
+bool folder_watch_t::changed() const {
+    return true;
+}
+
 std::optional<std::vector<listed_t>> list_folder(const std::filesystem::path& path) {
     // libstdc++'s and libc++'s entries keep readdir's d_type, so only a link is stat'd.
     std::vector<listed_t> listed;
@@ -347,7 +401,8 @@ std::optional<std::vector<listed_t>> list_folder(const std::filesystem::path& pa
     for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
         kind_t kind = kind_t::NONE;
         std::error_code type_error;
-        if (it->is_symlink(type_error)) {
+        const bool linked = it->is_symlink(type_error);
+        if (linked) {
             kind = followed(it->path());
         } else if (it->is_directory(type_error)) {
             kind = kind_t::FOLDER;
@@ -355,8 +410,12 @@ std::optional<std::vector<listed_t>> list_folder(const std::filesystem::path& pa
             kind = kind_t::FILE;
         }
         if (kind != kind_t::NONE) {
-            listed.push_back(
-                { .path = it->path(), .name = utf8(it->path().filename()), .kind = kind });
+            listed.push_back({
+                .path = it->path(),
+                .name = utf8(it->path().filename()),
+                .kind = kind,
+                .linked = linked,
+            });
         }
     }
     if (error) {

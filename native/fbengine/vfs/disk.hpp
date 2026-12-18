@@ -43,11 +43,50 @@ struct folder_time_t {
 /// When the folder at `path` last changed, or nullopt when there's no folder there.
 std::optional<folder_time_t> folder_time(const std::filesystem::path& path);
 
+/// How many times folder_time has asked the disk, for tests of how often a lookup does.
+std::uint64_t folder_times_asked();
+
+/// A folder on the disk watched for an entry added to it, taken out, or renamed, so a lookup
+/// needn't ask the disk when it last changed. Windows marks a watch as the change is made, so one
+/// just made is seen. A watch keeps the folders above its own from being renamed, as an open file
+/// does.
+class folder_watch_t {
+public:
+    enum what_t : std::uint8_t {
+        /// The names of the folders in it, not in those.
+        FOLDERS,
+        /// The names of everything in it and in its folders, at any depth.
+        ALL,
+    };
+
+    /// A watch of `what` in the folder at `path`, or null where there's none: off Windows, where
+    /// a stat is cheap; for a link or a junction, whose target can change without a change in
+    /// it; and where Windows won't watch it, as on some network shares.
+    static std::unique_ptr<folder_watch_t> open(const std::filesystem::path& path, what_t what);
+
+    ~folder_watch_t();
+    folder_watch_t(const folder_watch_t&) = delete;
+    folder_watch_t& operator=(const folder_watch_t&) = delete;
+    folder_watch_t(folder_watch_t&&) = delete;
+    folder_watch_t& operator=(folder_watch_t&&) = delete;
+
+    /// Whether what it watches has changed since it was opened.
+    [[nodiscard]] bool changed() const;
+
+private:
+    // A change notification's HANDLE, which is a void*.
+    explicit folder_watch_t(void* handle) : m_handle(handle) {}
+
+    void* m_handle;
+};
+
 /// A file or a folder in a folder on the disk: its path, its name in UTF-8, and its kind.
 struct listed_t {
     std::filesystem::path path;
     std::string name;
     kind_t kind = kind_t::NONE;
+    /// Whether it's a link or a junction, whose target a watch of the folder it's in doesn't see.
+    bool linked = false;
 };
 
 /// What's in the folder at `path`, in no order: its files and folders, a link as what it links

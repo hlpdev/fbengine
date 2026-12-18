@@ -873,6 +873,51 @@ TEST_CASE("reading each file of a big folder takes a stat of each folder on its 
     REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
 }
 
+TEST_CASE("a lookup in a folder that hasn't changed asks the disk nothing, on Windows", "[vfs]") {
+#ifndef _WIN32
+    SKIP("elsewhere a lookup takes a stat of each folder on its path");
+#else
+    const temp_folder_t folder;
+    folder.write("mod/scripts/ai/npc.lua", "npc");
+    vfs::vfs_t files;
+    files.mount(path("res://"), vfs::folder(folder.path / "mod"));
+    REQUIRE(read(files, "res://scripts/ai/npc.lua") == "npc");
+
+    // Lookups, found or not, as a module's require probes, with no stat of a folder.
+    const std::uint64_t asked = vfs::folder_times_asked();
+    for (int i = 0; i < 100; ++i) {
+        REQUIRE(read(files, "res://scripts/ai/npc.lua") == "npc");
+        REQUIRE(kind(files, std::format("res://scripts/ai/npc{}.lua", i)) == vfs::kind_t::NONE);
+        REQUIRE(kind(files, "res://scripts/ai") == vfs::kind_t::FOLDER);
+    }
+    REQUIRE(vfs::folder_times_asked() == asked);
+
+    // What changes is still seen at once, at any depth, with no wait for it to settle.
+    folder.write("mod/scripts/ai/guard.lua", "guard");
+    REQUIRE(read(files, "res://scripts/ai/guard.lua") == "guard");
+    fs::remove(folder.path / "mod" / "scripts" / "ai" / "npc.lua");
+    REQUIRE(kind(files, "res://scripts/ai/npc.lua") == vfs::kind_t::NONE);
+    // A folder taken out and another made in its place, with other files.
+    fs::remove_all(folder.path / "mod" / "scripts" / "ai");
+    folder.write("mod/scripts/ai/boss.lua", "boss");
+    REQUIRE(list(files, "res://scripts/ai") == std::vector<std::string>{ "boss.lua" });
+    // A folder renamed away and another renamed to its name.
+    folder.write("other/ai/medic.lua", "medic");
+    fs::rename(folder.path / "mod" / "scripts" / "ai", folder.path / "old-ai");
+    fs::rename(folder.path / "other" / "ai", folder.path / "mod" / "scripts" / "ai");
+    REQUIRE(list(files, "res://scripts/ai") == std::vector<std::string>{ "medic.lua" });
+    // The mounted folder itself, the same.
+    fs::rename(folder.path / "mod", folder.path / "old-mod");
+    REQUIRE(kind(files, "res://scripts") == vfs::kind_t::NONE);
+    folder.write("mod/new.lua", "new");
+    REQUIRE(list(files, "res://") == std::vector<std::string>{ "new.lua" });
+    fs::remove_all(folder.path / "mod");
+    REQUIRE(list(files, "res://").empty());
+    folder.write("mod/again.lua", "again");
+    REQUIRE(read(files, "res://again.lua") == "again");
+#endif
+}
+
 TEST_CASE("a file's stamp is its size and write time on the disk, and only a folder's has one",
           "[vfs]") {
     const temp_folder_t folder;

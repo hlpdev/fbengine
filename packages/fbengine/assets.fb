@@ -321,8 +321,11 @@ Public Final Class Assets
     /// asked, so it sees what changes in it, and is empty while it isn't there. A name is found in
     /// any case: of the names in the folder that differ from it only in case, the first by its
     /// bytes, as a pak of the folder would have it. What's hidden, its name starting with '.', as
-    /// .git and .DS_Store are, isn't there, since a cooked pak hasn't it either. It gives a number
-    /// for Unmount to take this mount out by. Panics when `at` isn't a res:// path.
+    /// .git and .DS_Store are, isn't there, since a cooked pak hasn't it either. On Windows it's
+    /// watched while it's mounted, so a lookup asks the disk nothing while nothing in it changes,
+    /// which keeps the folders above it from being renamed, as a file open in it does; it and what's
+    /// in it can be. It gives a number for Unmount to take this mount out by. Panics when `at`
+    /// isn't a res:// path.
     @MainThread @PanicsAtCaller
     Public Static Method MountFolder(at: String, folder: Path): UInt64
         If !fbe_vfs_mount_folder(at, folder.Text) Then Panic(LastError())

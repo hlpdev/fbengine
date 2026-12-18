@@ -26,7 +26,9 @@ extern "C" {
 #define FBE_VFS_OTHER        5
 
 // Mounts the folder on the disk at `folder` at `at`, a res:// path, over what's mounted; false if
-// `at` isn't a res:// path. A folder that isn't there is empty until it is.
+// `at` isn't a res:// path. A folder that isn't there is empty until it is. On Windows it's
+// watched while it's mounted, which keeps the folders above it from being renamed, as a file open
+// in it does; it and what's in it can be.
 FBE_API bool fbe_vfs_mount_folder(const char* at, const char* folder);
 // Mounts the pak file at `file`, a zip whose files are stored, or with `key`, its game's 32 bytes,
 // an encrypted pak, reading its index now; false if it can't be read or isn't a pak of that key.
