@@ -20,8 +20,11 @@ format by its bytes, not its name.
   `ModelSettings`) says `optimize = false`. A glTF the engine wouldn't load stops the cook.
 - Shaders (named `.slang`, but for a `.inc.slang`, which is what they include) are compiled, with
   the engine's scene shader, into what `Assets.Load<Shader>` loads, in debug builds too. They need
-  Slang's `slangc`, of the one release the engine's are compiled with, 2026.20, on the PATH or named by
-  `FBENGINE_SLANGC`; a game with no shaders doesn't.
+  Slang's `slangc`, of the one release the engine's are compiled with, 2026.20: the one
+  `FBENGINE_SLANGC` names, or else the PATH's, or else the release's own, which the first shader
+  compiled on a machine downloads from Slang's releases on GitHub, about 60 MB, checked by its
+  SHA-256, into the user's cache folder (`fbengine/slang-2026.20`), for every later one. A game with
+  no shaders needs none.
 - Every other file, sidecars and buffers too, goes in the pak as it is.
 
 A game names its build step, and keeps its files in `assets/`:

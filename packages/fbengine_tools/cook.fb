@@ -3,11 +3,14 @@
 // format by its bytes, not its name.
 
 Import std.collections
+Import std.compress
 Import std.core
 Import std.crypto
 Import std.data
 Import std.ffi
 Import std.io
+Import std.net
+Import std.net.http
 Import std.os
 Import std.text
 Import std.time
@@ -109,11 +112,15 @@ Public Final Class Cooker
     /// Compiles the shader at `from`, a `.slang` file that writes a material's own `shade`, with
     /// the engine's scene shader, into the file at `to`, which Assets.Load<Shader> loads, for this
     /// version of fbengine and these sources of its shaders only. It reads what it includes from
-    /// beside it. It needs Slang's compiler, of the one release the engine's are compiled with, from
-    /// the environment's FBENGINE_SLANGC, or slangc on the PATH: with none, or another release, it
-    /// throws an IOError of NOT_FOUND saying which to get. What Slang won't compile, or what the
-    /// engine wouldn't load, throws one of INVALID_DATA, saying what's wrong and where, and Slang's
-    /// warnings go to the error stream.
+    /// beside it. It needs Slang's compiler, slangc, of the one release the engine's are compiled
+    /// with: the one the environment's FBENGINE_SLANGC names, which has to be that release, else an
+    /// IOError of NOT_FOUND says which to get; or else slangc on the PATH, if it's that release; or
+    /// else the release's own, which the first shader compiled on a machine downloads from Slang's
+    /// releases on GitHub, about 60 MB, checked by its SHA-256, into the user's cache folder, as
+    /// fbengine/slang-<release>, where every later one finds it. A download that fails throws an
+    /// IOError of NOT_FOUND, and one of other bytes one of INVALID_DATA, each saying why. What Slang
+    /// won't compile, or what the engine wouldn't load, throws one of INVALID_DATA, saying what's
+    /// wrong and where, and Slang's warnings go to the error stream.
     ///
     /// A shader writes `float4 shade(Surface surface)`, which returns the pixel's color, in linear
     /// light, and its alpha for the material's cutoff, blend, and fog to go on with:
@@ -166,10 +173,10 @@ Public Final Class Cooker
         Try CookShaderReading(from, to, SlangcNamed())
     End Method
 
-    // CookShader by the compiler `named`, giving the files it read of the game's, which Slang says, for
-    // a cache to keep it by.
+    // CookShader by the compiler `named`, or Slangc's own when that's Null, giving the files it
+    // read of the game's, which Slang says, for a cache to keep it by.
     Package Static Method CookShaderReading(from: Path, to: Path,
-                                            named: String): Path[] Throws IOError
+                                            named: String?): Path[] Throws IOError
         Local slangc = Try Slangc(from, named)
         Local text = Try File.ReadText(from)
         // At a file's very start only: past the #line below, Slang would read it as a symbol.
@@ -343,7 +350,7 @@ Public Final Class Cooker
     // used of a cache added to `used`.
     Package Static Method CookedShader(file: Path, name: String, cache: Path?, scratch: Path,
                                        used: Set<String>, stamp: String,
-                                       slangc: String): Path Throws IOError
+                                       slangc: String?): Path Throws IOError
         Local key = "shader {stamp}"
         Local made = scratch / "cooked.shader"
         If cache == Null
@@ -379,19 +386,119 @@ Public Final Class Cooker
         Return kept
     End Method
 
-    // The compiler a shader's compiled by: the one the environment names, or the PATH's.
-    Package Static Method SlangcNamed(): String => Env.Get("FBENGINE_SLANGC") ?? "slangc"
+    // The compiler a shader's compiled by: the one the environment names, or Null for Slangc's own.
+    Package Static Method SlangcNamed(): String? => Env.Get("FBENGINE_SLANGC")
 
-    // Slang's compiler `slangc`, if it's there and of the release the engine's shaders are compiled
-    // with, for compiling `file`.
-    Package Static Method Slangc(file: Path, slangc: String): String Throws IOError
-        Local version = ""
+    // The release of Slang the engine's shaders are compiled with.
+    Package Static Method SlangVersion(): String
         Unsafe
-            version = fbe_cook_slang_version().ToString()
+            Return fbe_cook_slang_version().ToString()
         End Unsafe
-        Local told = "{file} is a shader, which needs Slang's slangc, release {version}, " +
-                     "from https://github.com/shader-slang/slang/releases, on the PATH or named " +
-                     "by FBENGINE_SLANGC"
+    End Method
+
+    // Where that release's archive for this machine is, and its SHA-256, in hex.
+    Package Static Method SlangArchive(): (String, String)
+        Unsafe
+            Return (fbe_cook_slang_archive().ToString(), fbe_cook_slang_sha256().ToString())
+        End Unsafe
+    End Method
+
+    // Slang's compiler `slangc`, of the release the engine's shaders are compiled with, for compiling
+    // `file`: the one `named`, or when that's Null, the PATH's, or else the release's own, downloaded
+    // into the user's cache folder the first time.
+    Package Static Method Slangc(file: Path, named: String?): String Throws IOError
+        If named != Null Then Return Try Checked(file, named)
+        Local found = Try? Checked(file, "slangc")
+        If found != Null Then Return found
+        Local cache = Folders.Cache
+        If cache == Null
+            Throw IOError(IOErrorKind.NOT_FOUND,
+                          "{Told(file)}; this machine has no cache folder to download it into",
+                          "slangc")
+        End If
+        Local archive = SlangArchive()
+        Return Try FetchedSlangc(file, Path(cache) / "fbengine", archive.0, archive.1,
+                                 Function(url: String): UInt8[] Throws IOError => Try Downloaded(
+                                     url))
+    End Method
+
+    // Slang's compiler, for compiling `file`, kept in the folder `cache`: the first time, fetched
+    // from `archive`, the release's .zip or .tar.gz, by `fetch`, which has to give bytes of the
+    // SHA-256 `sha256`, and extracted beside where it's kept, then moved there whole, so a cook
+    // fetching it at the same time never sees half of it.
+    Package Static Method FetchedSlangc(file: Path, cache: Path, archive: String, sha256: String,
+                                        fetch: Func(
+                                            String): UInt8[] Throws IOError): String Throws IOError
+        Local kept = cache / "slang-{SlangVersion()}"
+        If !Dir.Exists(kept)
+            Local bytes: UInt8[] = []
+            Try
+                bytes = Try fetch(archive)
+            Catch e As IOError
+                Throw IOError(IOErrorKind.NOT_FOUND,
+                              "{Told(file)}; downloading it from {archive} failed: {e.Message}",
+                              archive)
+            End Try
+            Local hash = Hex.Encode(Sha256.Hash(bytes))
+            If hash != sha256.ToLower()
+                Throw IOError(IOErrorKind.INVALID_DATA,
+                              "{Told(file)}; what {archive} gave isn't it, as its SHA-256 is " +
+                              "{hash}, not {sha256}", archive)
+            End If
+            Try Dir.CreateAll(cache)
+            Local part = cache / "slang-{SlangVersion()}-{Hex.Encode(SecureRandom.Bytes(6))}.part"
+            Try
+                If archive.EndsWith(".zip")
+                    Try (Try Zip.Read(bytes)).ExtractTo(part)
+                Else
+                    Try (Try Tar.Read(bytes)).ExtractTo(part)
+                End If
+                Try File.Move(part, kept)
+            Catch e As IOError
+                Try? Dir.RemoveAll(part)
+                // Unless another cook put it there first.
+                If !Dir.Exists(kept) Then Throw e
+            End Try
+        End If
+        Return Try Checked(file, (Try SlangcIn(kept)).Text)
+    End Method
+
+    // A release's slangc, in the folder its archive's extracted into: at bin/, or at bin/ in the
+    // one folder it holds.
+    Static Method SlangcIn(folder: Path): Path Throws IOError
+        Local name = System.Platform == Platform.WINDOWS ? "slangc.exe" : "slangc"
+        If File.Exists(folder / "bin" / name) Then Return folder / "bin" / name
+        Local entries = Try Dir.Entries(folder)
+        If entries.Count == 1 && File.Exists(entries[0].Path / "bin" / name)
+            Return entries[0].Path / "bin" / name
+        End If
+        Throw IOError(IOErrorKind.NOT_FOUND, "{folder} has no bin/{name}: delete it to download " +
+                      "Slang's release again", folder.Text)
+    End Method
+
+    // `url`'s bytes, downloaded, or an IOError saying why not.
+    Static Method Downloaded(url: String): UInt8[] Throws IOError
+        Try
+            Return Try Http.Download(url)
+        Catch e As NetError
+            Throw IOError(IOErrorKind.OTHER, e.Message, url, e)
+        Catch e As TimeoutError
+            Throw IOError(IOErrorKind.OTHER, e.Message, url, e)
+        End Try
+    End Method
+
+    // What a shader's error says it needs.
+    Static Method Told(file: Path): String
+        Return "{file} is a shader, which needs Slang's slangc, release {SlangVersion()}, " +
+               "from https://github.com/shader-slang/slang/releases, on the PATH or named by " +
+               "FBENGINE_SLANGC"
+    End Method
+
+    // `slangc`, if it's there and of the release the engine's shaders are compiled with, for
+    // compiling `file`.
+    Static Method Checked(file: Path, slangc: String): String Throws IOError
+        Local version = SlangVersion()
+        Local told = Told(file)
         Local command = Command(slangc)
         command.Arg("-v")
         Local said = ""
@@ -417,7 +524,7 @@ Public Final Class Cooker
     // the folder, and watches them, so `into` stays there, a file written only when it's changed, and
     // whole, and taken out only when its shader is.
     Package Static Method CookShadersInto(source: Path, into: Path, cache: Path,
-                                          slangc: String): Int Throws IOError
+                                          slangc: String?): Int Throws IOError
         Local files: (Path, String)[] = []
         Try Listed(source, "", 0, files)
         Local scratch = Try TempDir()

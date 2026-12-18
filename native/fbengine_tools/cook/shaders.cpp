@@ -44,4 +44,12 @@ FBE_TOOLS_API const char* fbe_cook_slang_version(void) {
     return FBE_SLANG_VERSION;
 }
 
+FBE_TOOLS_API const char* fbe_cook_slang_archive(void) {
+    return FBE_SLANG_ARCHIVE;
+}
+
+FBE_TOOLS_API const char* fbe_cook_slang_sha256(void) {
+    return FBE_SLANG_SHA256;
+}
+
 } // extern "C"

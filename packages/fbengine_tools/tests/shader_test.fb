@@ -2,7 +2,9 @@
 // on the slangc FBENGINE_SLANGC names, which ctest's are; a machine with neither skips them.
 
 Import std.collections
+Import std.compress
 Import std.core
+Import std.crypto
 Import std.image
 Import std.io
 Import std.math
@@ -302,6 +304,104 @@ Function ACompilerThatIsntTheOneAskedForSaysSo() Throws IOError
         Expect(!e.Message.Contains("is release"))
         Expect(e.Message.Contains("slangc"))
     End Try
+End Function
+
+// The stand-in, as a release's archive has slangc: at bin/, and executable.
+Function StandInArchive(zip: Bool): UInt8[] Throws IOError
+    Local name = System.Platform == Platform.WINDOWS ? "bin/slangc.exe" : "bin/slangc"
+    Local program = Try File.ReadBytes(Path(Env.Get("FBENGINE_FAKE_SLANGC") ?? ""))
+    If zip
+        Local writer = ZipWriter()
+        writer.AddFolder("bin")
+        writer.Add(name, program, mode: 0o755)
+        Return Try writer.Finish()
+    End If
+    Local writer = TarWriter()
+    writer.AddFolder("bin")
+    writer.Add(name, program, mode: 0o755)
+    Return Gzip.Compress(Try writer.Finish())
+End Function
+
+// With no slangc of the release, its own is downloaded once, from a zip or a tar, extracted so it
+// runs, and kept for every later shader.
+@Test
+Function ACompilerDownloadedIsKeptAndRuns() Throws IOError
+    If NoFake() Then Skip("no stand-in here")
+    Local file = Path("water.slang")
+    For zip In [True, False]
+        Local bytes = Try StandInArchive(zip)
+        Local archive = "https://example.com/slang-x.{zip ? "zip" : "tar.gz"}"
+        Local asked: String[] = []
+        Local fetch = Function(url: String): UInt8[] Throws IOError
+            asked.Add(url)
+            Return bytes
+        End Function
+        Local cache = Try TempDir()
+        Local sha256 = Hex.Encode(Sha256.Hash(bytes))
+        Local kept = cache.Path / "slang-{Cooker.SlangVersion()}"
+        Local found = Try Cooker.FetchedSlangc(file, cache.Path, archive, sha256.ToUpper(), fetch)
+        Expect(asked == [archive])
+        Expect(Path(found).Parent() == kept / "bin")
+        // It runs: its mode came with it.
+        Expect((Try Cooker.Slangc(file, found)) == found)
+        Expect((Try Cooker.FetchedSlangc(file, cache.Path, archive, sha256, fetch)) == found)
+        Expect(asked.Count == 1)
+        // Nothing's left beside it.
+        Expect((Try Dir.Entries(cache.Path)).Count == 1)
+        Try cache.Close()
+    End For
+End Function
+
+// A download that fails, or gives other bytes, says so, and keeps nothing.
+@Test
+Function ACompilerDownloadedWrongSaysSo() Throws IOError
+    If NoFake() Then Skip("no stand-in here")
+    Local file = Path("water.slang")
+    Local bytes = Try StandInArchive(True)
+    Local cache = Try TempDir()
+    Local archive = "https://example.com/slang-x.zip"
+    Try
+        Try Cooker.FetchedSlangc(file, cache.Path, archive, Hex.Encode(Sha256.Hash([1 As UInt8])),
+                                 Function(url: String): UInt8[] Throws IOError => bytes)
+        Expect(False)
+    Catch e As IOError
+        Expect(e.Kind == IOErrorKind.INVALID_DATA)
+        Expect(e.Message.Contains("SHA-256"))
+        Expect(e.Message.Contains("water.slang"))
+    End Try
+    Try
+        Try Cooker.FetchedSlangc(file, cache.Path, archive, Hex.Encode(Sha256.Hash(bytes)),
+                                 Function(url: String): UInt8[] Throws IOError
+            Throw IOError(IOErrorKind.OTHER, "no network here", url)
+        End Function)
+        Expect(False)
+    Catch e As IOError
+        Expect(e.Kind == IOErrorKind.NOT_FOUND)
+        Expect(e.Message.Contains("no network here"))
+        Expect(e.Message.Contains(archive))
+        Expect(e.Message.Contains("water.slang"))
+    End Try
+    Expect((Try Dir.Entries(cache.Path)).Count == 0)
+    Try cache.Close()
+End Function
+
+// What's downloaded is the release's own archive for this machine, as the build's: extracted, its
+// slangc runs, its libraries' links and all.
+@Test
+Function TheReleasesOwnArchiveIsExtractedToRun() Throws IOError
+    Local archive = Cooker.SlangArchive()
+    Local version = Cooker.SlangVersion()
+    Expect(archive.0.StartsWith("https://github.com/shader-slang/slang/releases/download/" +
+                                "v{version}/slang-{version}-"))
+    Expect(archive.1.Length == 64)
+    Local file = Env.Get("FBENGINE_SLANG_ARCHIVE") ?? ""
+    If file == "" Then Skip("no archive of the build's here")
+    Local bytes = Try File.ReadBytes(Path(file))
+    Local cache = Try TempDir()
+    Local found = Try Cooker.FetchedSlangc(Path("water.slang"), cache.Path, archive.0, archive.1,
+                                           Function(url: String): UInt8[] Throws IOError => bytes)
+    Expect(File.Exists(Path(found)))
+    Try cache.Close()
 End Function
 
 // A debug build's shaders are what's changed, and no more; and so's a cache's by the sources' stamp.

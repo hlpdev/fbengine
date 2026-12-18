@@ -65,6 +65,9 @@ FBE_TOOLS_API const char* fbe_cook_shader_source_text(int32_t index);
 FBE_TOOLS_API const char* fbe_cook_shader_stamp(void);
 // The release of Slang the engine's own shaders are compiled with, and a game's have to be.
 FBE_TOOLS_API const char* fbe_cook_slang_version(void);
+// Where that release's archive for this machine is, a .zip or a .tar.gz, and its SHA-256, in hex.
+FBE_TOOLS_API const char* fbe_cook_slang_archive(void);
+FBE_TOOLS_API const char* fbe_cook_slang_sha256(void);
 // A pak, its files stored as the engine's res:// reads them, written a file at a time, so it can
 // be bigger than memory: to a hidden file of its own beside `to`, making its folder, then put at
 // `to` whole by fbe_cook_pak_finish, which replaces a pak that's mounted, keeps its mode, and goes
