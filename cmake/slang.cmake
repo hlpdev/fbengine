@@ -20,13 +20,21 @@ else()
   set(fbengine_slang_asset linux-x86_64-glibc-2.28.tar.gz)
   set(fbengine_slang_hash 84ebd777968caceea26b21bfd014341078be6047be6c5a963a69f984f896cebd)
 endif()
+# fbengine_tools downloads the same archive for a game's shaders, on a machine with no slangc of
+# its own.
+set(fbengine_slang_archive
+    "${fbengine_slang_url}/slang-${fbengine_slang_version}-${fbengine_slang_asset}")
 FetchContent_Declare(
   slang
-  URL "${fbengine_slang_url}/slang-${fbengine_slang_version}-${fbengine_slang_asset}"
+  URL "${fbengine_slang_archive}"
   URL_HASH SHA256=${fbengine_slang_hash}
   SOURCE_SUBDIR none
 )
 FetchContent_MakeAvailable(slang)
+# The archive as downloaded, which a test of fbengine_tools' fetching extracts, if it's still there.
+cmake_path(GET fbengine_slang_archive FILENAME fbengine_slang_archive_name)
+file(GLOB_RECURSE fbengine_slang_archive_file
+     "${FETCHCONTENT_BASE_DIR}/slang-subbuild/*/${fbengine_slang_archive_name}")
 find_program(FBENGINE_SLANGC slangc PATHS "${slang_SOURCE_DIR}/bin" NO_DEFAULT_PATH REQUIRED
              DOC "Slang's compiler, the pinned release's")
 

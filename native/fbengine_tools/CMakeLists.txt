@@ -44,7 +44,9 @@ add_custom_command(
 target_sources(fbengine_tools_native PRIVATE "${fbengine_shader_sources_folder}/shader_sources.cpp")
 target_include_directories(fbengine_tools_native PRIVATE "${fbengine_shader_sources_folder}")
 target_compile_definitions(fbengine_tools_native PRIVATE
-                           FBE_SLANG_VERSION="${fbengine_slang_version}")
+                           FBE_SLANG_VERSION="${fbengine_slang_version}"
+                           FBE_SLANG_ARCHIVE="${fbengine_slang_archive}"
+                           FBE_SLANG_SHA256="${fbengine_slang_hash}")
 
 # fastgltf's exporter is built as fastgltf is, without _UCRT, as cook/glb.hpp says why.
 if(MINGW)
