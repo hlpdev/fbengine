@@ -265,7 +265,9 @@ struct model_options_t {
 };
 
 /// The glTF (or binary glTF) at `path`, whose `bytes` are read, with the buffers and images it
-/// names by relative paths read from `files`. A file that isn't a glTF, or is broken, or names
+/// names read from `files`: by relative paths, res:// ones, or ids, as `scpcb:textures/wall`,
+/// which is res://scpcb/textures/wall, and with no extension, the first of it as a PNG, JPEG
+/// (.jpg, then .jpeg), BMP, or KTX2 that's there. A file that isn't a glTF, or is broken, or names
 /// what isn't there, fails, as INVALID_DATA, or as reading what it names fails.
 result_t<model_t> decode_model(const vfs::path_t& path, std::span<const std::uint8_t> bytes,
                                const vfs::view_t& files, const model_options_t& options);

@@ -60,6 +60,11 @@ End Class
 /// Hot reload puts a changed file in its place, and what each Spawn made is made again from it,
 /// under the root that Spawn gave, which stays where it is.
 ///
+/// A glTF names its images and buffers by paths from its folder, by `res://` paths, or by ids, a
+/// pack's name, of two or more of a-z, 0-9, and _, a colon, and a path in the pack: an image
+/// `"uri": "scpcb:textures/rooms/whitewall"` is res://scpcb/textures/rooms/whitewall, and with no
+/// extension, the first there of its .png, .jpg, .jpeg, .bmp, and .ktx2.
+///
 /// Its Materials are what its file says, each map read from the Texture TextureOf says, with its
 /// UV set and what its UVs go through, drawn as a glTF unlit one's are, or as the renderer lights
 /// its PBR ones. Its surfaces have their tangents if the file does, and one that names no material

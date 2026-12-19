@@ -348,6 +348,12 @@ good modern engine on its own. Every structural choice is checked against both.
   Task completes on the main thread at a Flip, or at a tick of the main scheduler while FB waits.
 - A cache keyed by normalized path hands out the same asset again, refcounted; `Free()` and the
   last reference let it go.
+- A glTF names its buffers and images by paths from its folder, `res://` paths, or ids:
+  `"uri": "scpcb:textures/rooms/whitewall"` is `res://scpcb/textures/rooms/whitewall`, a pack's
+  name being two or more of a-z, 0-9, and _ (so never a disk's letter, nor `res`), and one with no
+  extension is the first there of its `.png`, `.jpg`, `.jpeg`, `.bmp`, and `.ktx2`. What's known,
+  cached, and watched for hot reload is the `res://` path found, and an id's paths looked at that
+  weren't there are watched too (2026-12-19).
 - A glTF's image that's a file of its own, a URI image, has one texture that every model naming
   the file shares, whatever folder or model names it: it's known by the file's normalized `res://`
   path and a hash of its bytes, and by how it's made, the color space it's read in (sRGB for a

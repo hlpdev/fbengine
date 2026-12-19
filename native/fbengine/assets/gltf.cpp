@@ -1,11 +1,11 @@
 // glTF through fastgltf: the JSON (or a binary glTF's chunks) parsed, the buffers and images it
-// names by relative paths read from res://, and then everything copied out into model_t. Every
-// index, count, and size is checked before fastgltf's validate, which trusts them, or anything
-// reads an accessor, and what ties one part to another (a primitive's joints to its node's skin,
-// its UVs to its material's textures, its morph targets to its mesh's and nodes' weights) after,
-// since the renderer and the scene trust what this gives them. fastgltf's buffers for data URIs
-// and a binary glTF's chunk are the decoder's own, and so is its base64 decoding, which refuses
-// what isn't base64.
+// names by relative paths, res:// ones, or ids, read from res://, and then everything copied out
+// into model_t. Every index, count, and size is checked before fastgltf's validate, which trusts
+// them, or anything reads an accessor, and what ties one part to another (a primitive's joints to
+// its node's skin, its UVs to its material's textures, its morph targets to its mesh's and nodes'
+// weights) after, since the renderer and the scene trust what this gives them. fastgltf's buffers
+// for data URIs and a binary glTF's chunk are the decoder's own, and so is its base64 decoding,
+// which refuses what isn't base64.
 
 #include "assets/model.hpp"
 #include "assets/order.hpp"
@@ -69,6 +69,36 @@ constexpr auto extensions =
 
 // The most values an accessor without a buffer view, all zeros, can have.
 constexpr std::size_t most_zeros = std::size_t{ 1 } << 24U;
+
+// What's after the name of an image an id names without an extension, in the order it's looked
+// for: the files decode_image reads, a game's source's first, and KTX2, which a cook makes of them
+// under their own names, last.
+constexpr std::array<std::string_view, 5> image_extensions = {
+    ".png", ".jpg", ".jpeg", ".bmp", ".ktx2",
+};
+
+// A URI that's an id, as `scpcb:textures/wall`: its pack and its path in the pack.
+struct asset_id_t {
+    std::string_view pack;
+    std::string_view path;
+};
+
+// `text` as an id: a pack's name of two or more of a-z, 0-9, and _, but res, so a disk's letter
+// isn't one, then ':' and a path that doesn't start at a root; nullopt for what isn't one.
+std::optional<asset_id_t> id_of(std::string_view text) {
+    const std::size_t colon = text.find(':');
+    if (colon == std::string_view::npos || colon < 2) {
+        return std::nullopt;
+    }
+    const std::string_view pack = text.substr(0, colon);
+    const std::string_view path = text.substr(colon + 1);
+    const bool named = std::ranges::all_of(
+        pack, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
+    if (!named || pack == "res" || path.empty() || path.front() == '/' || path.front() == '\\') {
+        return std::nullopt;
+    }
+    return asset_id_t{ .pack = pack, .path = path };
+}
 
 std::int32_t index_of(const gltf::Optional<std::size_t>& index) {
     return index ? static_cast<std::int32_t>(*index) : -1;
@@ -373,54 +403,94 @@ private:
         m_stamped.push_back(std::move(key));
     }
 
-    // What a URI names, read from res://: a path from the glTF's folder, or a res:// one. A URI of
-    // any other scheme, or a path from the root of a disk, isn't one of the game's files.
-    // With `after`, it's the file of that name and `after`, which needn't be there, and is one
-    // of what's read only if it is.
-    result_t<bytes_t> read_uri(const gltf::URI& uri, std::string* key = nullptr,
-                               std::string_view after = {}) const {
+    // The file a URI names in res://: a path from the glTF's folder, a res:// one, or an id, as
+    // `scpcb:textures/wall`, which is res://scpcb/textures/wall, and with no extension, the first
+    // file there of its name and one of image_extensions. A URI of any other scheme, or a path
+    // from the root of a disk, isn't one of the game's files. What an id's looked for at that
+    // isn't there is one of what's read, so its coming loads the glTF again.
+    result_t<vfs::path_t> named_by(const gltf::URI& uri) const {
         const std::string_view text = uri.string();
-        const std::size_t colon = text.find(':');
-        const std::size_t slash = text.find_first_of("/\\");
-        const bool scheme = colon != std::string_view::npos && colon < slash;
-        if (uri.isDataUri() || !uri.valid() ||
-            (scheme && vfs::fold(text.substr(0, colon)) != "res") || (!scheme && slash == 0)) {
-            return fail(std::format("'{}' is a URI it doesn't read: a path from its folder, or a "
-                                    "res:// one, is",
-                                    text));
-        }
-        result_t<vfs::path_t> named = vfs::resolve(m_path, text);
-        if (!named) {
-            return std::unexpected(std::move(named.error()));
-        }
-        if (!after.empty()) {
-            named = vfs::parse(named->key().append(after));
-            if (!named) {
-                return std::unexpected(std::move(named.error()));
+        const std::optional<asset_id_t> id =
+            uri.isDataUri() || !uri.valid() ? std::nullopt : id_of(text);
+        if (!id) {
+            const std::size_t colon = text.find(':');
+            const std::size_t slash = text.find_first_of("/\\");
+            const bool scheme = colon != std::string_view::npos && colon < slash;
+            if (uri.isDataUri() || !uri.valid() ||
+                (scheme && vfs::fold(text.substr(0, colon)) != "res") || (!scheme && slash == 0)) {
+                return fail(std::format("'{}' is a URI it doesn't read: a path from its folder, a "
+                                        "res:// one, or an id, as pack:folder/name, is",
+                                        text));
             }
-            stamp(*named);
-            result_t<bytes_t> beside = m_files.read(*named);
-            if (beside) {
+            return vfs::resolve(m_path, text);
+        }
+        result_t<vfs::path_t> named = vfs::parse(std::format("res://{}/{}", id->pack, id->path));
+        const std::size_t last = id->path.find_last_of("/\\");
+        const std::string_view name =
+            last == std::string_view::npos ? id->path : id->path.substr(last + 1);
+        if (!named || name.empty() || name.contains('.')) {
+            return named;
+        }
+        std::string looked;
+        for (const std::string_view extension : image_extensions) {
+            result_t<vfs::path_t> file = vfs::parse(named->text().append(extension));
+            if (!file) {
+                return file;
+            }
+            const result_t<vfs::kind_t> kind = m_files.kind(*file);
+            if (!kind) {
+                return std::unexpected(kind.error());
+            }
+            if (*kind == vfs::kind_t::FILE) {
+                return file;
+            }
+            {
                 const std::scoped_lock lock(m_reads_mutex);
-                m_reads.push_back(named->key());
+                m_reads.push_back(file->key());
             }
-            return beside;
+            looked += std::format("{}{}", looked.empty() ? "" : ", ", file->text());
         }
+        return std::unexpected(error_t{
+            .failure = failure_t::NOT_FOUND,
+            .message = std::format("{} names {}, an id of no file: it looked for {}", m_path.text(),
+                                   text, looked),
+        });
+    }
+
+    // The file at `named`, which the glTF names, one of what's read whether it's there or not, and
+    // in `key`, if there's one, its path's key.
+    result_t<bytes_t> read_named(const vfs::path_t& named, std::string* key = nullptr) const {
         {
             const std::scoped_lock lock(m_reads_mutex);
-            m_reads.push_back(named->key());
+            m_reads.push_back(named.key());
         }
         if (key != nullptr) {
-            *key = named->key();
+            *key = named.key();
         }
-        stamp(*named);
-        result_t<bytes_t> bytes = m_files.read(*named);
+        stamp(named);
+        result_t<bytes_t> bytes = m_files.read(named);
         if (!bytes) {
             return std::unexpected(error_t{
                 .failure = bytes.error().failure,
                 .message = std::format("{} names {}, which can't be read: {}", m_path.text(),
-                                       named->text(), bytes.error().message),
+                                       named.text(), bytes.error().message),
             });
+        }
+        return bytes;
+    }
+
+    // The file of `named`'s name and `after`, as its sidecar, which needn't be there, and is one
+    // of what's read only if it is.
+    result_t<bytes_t> read_beside(const vfs::path_t& named, std::string_view after) const {
+        const result_t<vfs::path_t> beside = vfs::parse(named.key().append(after));
+        if (!beside) {
+            return std::unexpected(beside.error());
+        }
+        stamp(*beside);
+        result_t<bytes_t> bytes = m_files.read(*beside);
+        if (bytes) {
+            const std::scoped_lock lock(m_reads_mutex);
+            m_reads.push_back(beside->key());
         }
         return bytes;
     }
@@ -438,7 +508,11 @@ private:
                 buffer.data = std::move(taken);
             } else if (const auto* uri = std::get_if<gltf::sources::URI>(&buffer.data)) {
                 from = std::string(uri->uri.string());
-                result_t<bytes_t> bytes = read_uri(uri->uri);
+                const result_t<vfs::path_t> named = named_by(uri->uri);
+                if (!named) {
+                    return std::unexpected(named.error());
+                }
+                result_t<bytes_t> bytes = read_named(*named);
                 if (!bytes) {
                     return std::unexpected(std::move(bytes.error()));
                 }
@@ -836,11 +910,15 @@ private:
         const image_options_t options{ .srgb = srgb, .transcode = m_options.transcode };
         const std::string name = std::format("{}'s image {}", m_path.text(), index);
         if (const auto* uri = std::get_if<gltf::sources::URI>(&image.data)) {
-            result_t<bytes_t> bytes = read_uri(uri->uri, &source.path);
+            const result_t<vfs::path_t> named = named_by(uri->uri);
+            if (!named) {
+                return std::unexpected(named.error());
+            }
+            result_t<bytes_t> bytes = read_named(*named, &source.path);
             if (!bytes) {
                 return std::unexpected(std::move(bytes.error()));
             }
-            if (const result_t<bytes_t> sidecar = read_uri(uri->uri, nullptr, ".toml"); sidecar) {
+            if (const result_t<bytes_t> sidecar = read_beside(*named, ".toml"); sidecar) {
                 const std::optional<bool> says =
                     sidecar_says(std::string_view(reinterpret_cast<const char*>(sidecar->data()),
                                                   sidecar->size()),
@@ -852,7 +930,7 @@ private:
                 }
             }
             if (!srgb) {
-                if (result_t<bytes_t> cooked = read_uri(uri->uri, nullptr, linear_cook); cooked) {
+                if (result_t<bytes_t> cooked = read_beside(*named, linear_cook); cooked) {
                     bytes = std::move(cooked);
                 }
             }

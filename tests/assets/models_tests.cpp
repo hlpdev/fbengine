@@ -8,6 +8,7 @@
 #include "jobs/jobs.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -22,6 +24,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -298,6 +302,185 @@ TEST_CASE("a glTF whose buffer file is short is refused naming the file", "[asse
           std::format("res://models/tri.gltf isn't a glTF the engine loads: its buffer "
                       "tri part.bin has 4 bytes of its {}",
                       whole.size()));
+}
+
+namespace {
+
+// A glTF's images at `uris`, each its own material's base color, each after a comma.
+std::string images_at(std::initializer_list<std::string_view> uris) {
+    std::string images;
+    std::string textures;
+    std::string materials;
+    std::size_t index = 0;
+    for (const std::string_view uri : uris) {
+        const std::string_view comma = index > 0 ? "," : "";
+        images += std::format(R"({}{{"uri":"{}"}})", comma, uri);
+        textures += std::format(R"({}{{"source":{}}})", comma, index);
+        materials += std::format(
+            R"({}{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{}}}}}}})", comma, index);
+        ++index;
+    }
+    return std::format(R"(,"images":[{}],"textures":[{}],"materials":[{}])", images, textures,
+                       materials);
+}
+
+} // namespace
+
+TEST_CASE("a glTF's images and buffers an id names are read from its pack in res://", "[assets]") {
+    const test::temp_folder_t folder;
+    builder_t built;
+    built.positions({ 0, 0, 0 });
+    folder.write("scpcb/models/tri.bin", built.buffer);
+    folder.write("scpcb/textures/rooms/whitewall.png",
+                 test::png(2, 2, 4, std::vector<std::uint8_t>(16, 99)));
+    // Read by what its bytes are, whatever its name says.
+    folder.write("scpcb/textures/rooms/whitewall.ktx2", test::png(1, 1, 4, { 1, 2, 3, 4 }));
+    folder.write("scpcb/textures/floor.jpeg", test::png(3, 1, 4, std::vector<std::uint8_t>(12, 5)));
+    vfs::vfs_t files;
+    files.mount(path("res://scpcb"), vfs::folder(folder.path / "scpcb"));
+
+    // With no extension, the first image file of its name; with one, that file; and res:// and
+    // relative paths as they were.
+    const std::string rest = images_at({
+        "scpcb:textures/rooms/whitewall",
+        "scpcb:textures/rooms/whitewall.png",
+        "scpcb:textures/floor",
+        "scpcb:textures/rooms/whitewall.ktx2",
+        "res://scpcb/textures/rooms/whitewall.png",
+        "../scpcb/textures/floor.jpeg",
+    });
+    std::vector<std::pair<std::string, vfs::stamp_t>> stamps;
+    const assets::model_t model =
+        decoded(built.json(rest, "scpcb:models/tri.bin"), files, { .stamps = &stamps });
+    const std::array<std::uint32_t, 6> widths = { 2, 2, 3, 1, 2, 3 };
+    const std::array<std::string_view, 6> sources = {
+        "res://scpcb/textures/rooms/whitewall.png", "res://scpcb/textures/rooms/whitewall.png",
+        "res://scpcb/textures/floor.jpeg",          "res://scpcb/textures/rooms/whitewall.ktx2",
+        "res://scpcb/textures/rooms/whitewall.png", "res://scpcb/textures/floor.jpeg",
+    };
+    REQUIRE(model.images.size() == widths.size());
+    for (std::size_t i = 0; i < widths.size(); ++i) {
+        INFO(i);
+        CHECK(model.images[i].width == widths[i]);
+        CHECK(model.image_sources[i].path == sources[i]);
+    }
+    // What it read, and what it looked for that wasn't there, whose coming loads it again, by the
+    // paths it found; and the stamps of what it read.
+    for (const char* read : {
+             "res://scpcb/models/tri.bin",
+             "res://scpcb/textures/rooms/whitewall.png",
+             "res://scpcb/textures/floor.png",
+             "res://scpcb/textures/floor.jpg",
+             "res://scpcb/textures/floor.jpeg",
+         }) {
+        INFO(read);
+        CHECK(std::ranges::contains(model.reads, read));
+    }
+    CHECK_FALSE(std::ranges::contains(model.reads, "res://scpcb/textures/floor.bmp"));
+    CHECK_FALSE(std::ranges::contains(model.reads, "res://scpcb/textures/rooms/whitewall"));
+    for (const char* stamped : {
+             "res://scpcb/models/tri.bin",
+             "res://scpcb/textures/rooms/whitewall.png",
+             "res://scpcb/textures/floor.jpeg",
+         }) {
+        INFO(stamped);
+        CHECK(std::ranges::contains(stamps, std::string_view(stamped),
+                                    [](const auto& stamp) { return stamp.first; }));
+    }
+
+    // A binary glTF's, as its JSON's.
+    const bytes_t glb =
+        test::glb(built.json(images_at({ "scpcb:textures/rooms/whitewall" }), ""), built.buffer);
+    const assets::result_t<assets::model_t> binary =
+        assets::decode_model(path("res://scpcb/models/room.glb"), glb, files.view(), {});
+    if (!binary) {
+        FAIL(binary.error().message);
+    }
+    CHECK(binary->images.at(0).width == 2);
+
+    // The sidecar beside the file it found is what's read.
+    folder.write("scpcb/textures/floor.jpeg.toml", std::string_view("srgb = false\n"));
+    const assets::result_t<assets::model_t> refused =
+        decode(built.json(images_at({ "scpcb:textures/floor" }), built.data_uri()), files);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(
+        refused.error().message.contains("res://scpcb/textures/floor.jpeg.toml says srgb = false"));
+}
+
+TEST_CASE("an id that names no file fails naming what it looked for, and what isn't an id is as "
+          "it was",
+          "[assets]") {
+    const test::temp_folder_t folder;
+    builder_t built;
+    built.positions({ 0, 0, 0 });
+    const bytes_t image = test::png(1, 1, 4, { 1, 2, 3, 4 });
+    folder.write("scpcb/textures/wall.png", image);
+    // Where a disk's letter, or res, would be read from, were it an id's pack.
+    folder.write("c/models/wall.png", image);
+    folder.write("c/textures/x.png", image);
+    folder.write("res/textures/wall.png", image);
+    vfs::vfs_t files;
+    files.mount(path("res://"), vfs::folder(folder.path));
+    const auto loaded = [&](std::string_view uri, std::vector<std::string>* tried = nullptr) {
+        return decode(built.json(images_at({ uri }), built.data_uri()), files, { .tried = tried });
+    };
+
+    // An extensionless id of no image file, in a pack that's there or one that isn't.
+    for (const std::string_view pack : { "scpcb", "other" }) {
+        INFO(pack);
+        std::vector<std::string> tried;
+        const std::string uri = std::format("{}:textures/none", pack);
+        const assets::result_t<assets::model_t> none = loaded(uri, &tried);
+        REQUIRE_FALSE(none.has_value());
+        CHECK(none.error().failure == assets::failure_t::NOT_FOUND);
+        std::string looked;
+        for (const std::string_view extension : { ".png", ".jpg", ".jpeg", ".bmp", ".ktx2" }) {
+            const std::string at = std::format("res://{}/textures/none{}", pack, extension);
+            CHECK(std::ranges::contains(tried, at));
+            looked += (looked.empty() ? "" : ", ") + at;
+        }
+        CHECK(none.error().message ==
+              std::format("res://models/test.gltf names {}, an id of no file: it looked for {}",
+                          uri, looked));
+    }
+    // One with an extension, in a pack that isn't there, fails as reading it does.
+    const assets::result_t<assets::model_t> unmounted = loaded("other:textures/wall.png");
+    REQUIRE_FALSE(unmounted.has_value());
+    CHECK(unmounted.error().failure == assets::failure_t::NOT_FOUND);
+    CHECK(unmounted.error().message.starts_with(
+        "res://models/test.gltf names res://other/textures/wall.png, which can't be read: "));
+
+    // A disk's path, of one letter, a pack's name with what one can't have, and one from a root,
+    // are URIs it doesn't read, as they were.
+    for (const std::string_view uri : {
+             "C:/models/wall.png",
+             "c:/models/wall.png",
+             "c:textures/x",
+             "C:textures/x",
+             "Scpcb:textures/wall",
+             "scpcb-x:textures/wall",
+             "scpcb:/textures/wall",
+         }) {
+        INFO(uri);
+        const assets::result_t<assets::model_t> refused = loaded(uri);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().failure == assets::failure_t::INVALID_DATA);
+        CHECK(refused.error().message.contains(
+            std::format("'{}' is a URI it doesn't read: a path from its folder, a res:// one, or "
+                        "an id, as pack:folder/name, is",
+                        uri)));
+    }
+    // res is no pack: res: is the res:// path's own, and a folder named res in one is read as it
+    // was.
+    const assets::result_t<assets::model_t> res = loaded("res:textures/wall");
+    REQUIRE_FALSE(res.has_value());
+    CHECK(res.error().failure == assets::failure_t::INVALID_PATH);
+    const assets::result_t<assets::model_t> named_res = loaded("res://res/textures/wall.png");
+    if (!named_res) {
+        FAIL(named_res.error().message);
+    }
+    CHECK(named_res->image_sources.at(0).path == "res://res/textures/wall.png");
+    CHECK(loaded("scpcb:textures/wall").has_value());
 }
 
 TEST_CASE("a primitive without normals gets its triangles' flat normals", "[assets]") {
