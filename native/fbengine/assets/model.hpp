@@ -241,7 +241,7 @@ std::optional<bool> sidecar_says(std::string_view text, std::string_view key);
 /// A game's reading of the URIs a model's images and buffers have: given one and the model's res://
 /// path, it writes what's read in its place to `into`, up to `room` bytes, and gives its length,
 /// more than `room` when it needs more room, which it's called with again; -1 for the URI as it
-/// is. It's called on any thread, several at once. fbe_assets_set_uri_resolver's and
+/// is. It's called on any thread, several at once. fbe_assets_set_resolver's and
 /// fbe_cook_model_t's.
 using uri_resolver_t = std::int64_t (*)(const char* uri, const char* model, char* into,
                                         std::uint64_t room);

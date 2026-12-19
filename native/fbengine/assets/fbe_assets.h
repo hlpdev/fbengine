@@ -74,7 +74,7 @@ FBE_API void fbe_assets_set_source(bool source);
 // NOLINTNEXTLINE(modernize-use-using)
 typedef int64_t (*fbe_assets_uri_resolver_t)(const char* uri, const char* model, char* into,
                                              uint64_t room);
-FBE_API void fbe_assets_set_uri_resolver(fbe_assets_uri_resolver_t resolve);
+FBE_API void fbe_assets_set_resolver(fbe_assets_uri_resolver_t resolve);
 // A bytes load of the file at `path` on the workers, as fbe_assets_load_async's, of 2147483647
 // bytes at most, as many as an FB array holds, which more fails before they're allocated.
 FBE_API uint64_t fbe_assets_read_async(const char* path);

@@ -38,7 +38,7 @@ typedef struct fbe_cook_image_t {
 // `optimize`, and, either way, every buffer of it in one binary glTF, and its images in buffers
 // cooked as `images` says, a color texture's sRGB if `images.srgb` is, the rest linear, into
 // KTX2s it names through KHR_texture_basisu.
-// What reads the URIs of a model's images and buffers, as fbe_assets_set_uri_resolver's does for
+// What reads the URIs of a model's images and buffers, as fbe_assets_set_resolver's does for
 // the engine's loads: given one, but a data URI, and the model's res:// path, it writes what's read
 // in its place to `into`, up to `room` bytes, and gives its length, more than `room` when it needs
 // more room, which it's called with again; -1 for the URI as it is.

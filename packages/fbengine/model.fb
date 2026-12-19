@@ -122,13 +122,13 @@ Public Final Class Model Implements Asset
         Lock uriResolver As held
             held = resolve
         End Lock
-        fbe_assets_set_uri_resolver(UriResolved)
+        fbe_assets_set_resolver(UriResolved)
     End Method
 
     /// Has each model's URIs read as they are again, as before SetUriResolver.
     @MainThread
     Public Static Method ClearUriResolver()
-        fbe_assets_set_uri_resolver(Null)
+        fbe_assets_set_resolver(Null)
         Lock uriResolver As held
             held = AsItIs
         End Lock
