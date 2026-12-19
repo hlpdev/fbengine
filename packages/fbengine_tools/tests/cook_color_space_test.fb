@@ -195,3 +195,31 @@ Function ASidecarAgainstAModelsUseIsAnErrorInBoth() Throws IOError, GraphicsErro
     Local shown, formats = Try Shown(["res://against-pak/room.gltf"], [ModelMap.OCCLUSION])
     Expect(formats[0] != 0 && !IsSrgb(formats[0]))
 End Function
+
+// A model that names its lightmap by an id with no extension, as a release's pack does, has it
+// cooked as the numbers it reads it as, and draws from the pak as from its folder. An id of another
+// pack's file, not in the folder, is left to it.
+@Test
+Function AnImageAnIdNamesIsCookedAsItsModelReadsIt() Throws IOError, GraphicsError
+    If NoColorGpu() Then Skip("no GPU here")
+    Window.SetHeadless(True)
+    Defer Gpu.Stop()
+    Local folder = Try TempDir()
+    Defer Try? folder.Close()
+    Local source = folder.Path / "source"
+    Try Dir.CreateAll(source / "idpack")
+    Try File.WriteBytes(source / "idpack" / "light.png", Flat(Color32(128, 128, 128, 255)))
+    Try File.WriteText(source / "idpack" / "room.gltf", Triangle(["idpack:light"], LIGHTMAP))
+    Try File.WriteText(source / "idpack" / "other.gltf",
+                       Triangle(["otherpack:wall.png"], LIGHTMAP))
+    Try Cooker.CookFolder(source, folder.Path / "game.pak")
+    Assets.MountFolder("res://", source)
+    Local debug, was = Try Shown(["res://idpack/room.gltf"], [ModelMap.OCCLUSION])
+    Expect(Assets.Unmount("res://"))
+    Try Assets.MountPak("res://", folder.Path / "game.pak")
+    Defer Assets.Unmount("res://")
+    Local release, now = Try Shown(["res://idpack/room.gltf"], [ModelMap.OCCLUSION])
+    Expect(was[0] != 0 && !IsSrgb(was[0]))
+    Expect(now[0] != 0 && !IsSrgb(now[0]))
+    Expect(Same(debug, release, 20))
+End Function

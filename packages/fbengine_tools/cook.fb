@@ -39,6 +39,9 @@ Const MOST_JSON = 1 << 28
 // What's after an image's name in the name of its cook as numbers, not a color, beside it in the
 // pak, which a model that reads it so loads: the engine's linear_cook.
 Const LINEAR_COOK = ".linear.ktx2"
+// What's after the name of an image an id names without an extension, in the order the engine
+// looks for them: its image_extensions.
+Const ID_IMAGES = [".png", ".jpg", ".jpeg", ".bmp", ".ktx2"]
 
 /// Makes a game's source files into what its release loads: its images into KTX2s of GPU blocks
 /// with their mips, its glTFs into binary glTFs whose meshes are ordered for the GPU, and all of
@@ -1044,13 +1047,30 @@ Public Final Class Cooker
 
     // What the glTF `name`, in `folder` of the folder cooked, names by `uri`, as a name from that
     // folder, which `place` is mounted at; Null for none, and for what isn't a file of the folder.
+    // The folder's a release's, read from res://, so an id, as `scpcb:textures/wall`, is its
+    // scpcb/textures/wall, and with no extension, the first of ID_IMAGES after that there is.
     Static Method UriNamed(name: String, folder: String, uri: String?,
                            place: String): String? Throws IOError
         If uri == Null || uri.StartsWith("/") Then Return Null
         Local decoded = PercentDecoded(uri)
         Local path = "{place}/{folder}{decoded}"
+        Local id = IdPath(decoded)
         If Folded(decoded).StartsWith("res://")
             path = "{place}/{decoded.Slice(6, decoded.Length)}"
+        ElseIf id != Null
+            path = "{place}/{id}"
+            Local last = id.Replace("\\", "/").Split("/").Last() ?? id
+            If !last.Contains(".")
+                Local found: String? = Null
+                For extension In ID_IMAGES
+                    If found == Null && Assets.Exists(path + extension) Then found = path + extension
+                End For
+                If found == Null Then Return Null
+                path = found
+            ElseIf !Assets.Exists(path)
+                // Another pack's, mounted beside this one.
+                Return Null
+            End If
         ElseIf decoded.Contains(":")
             Return Null
         End If
@@ -1060,6 +1080,25 @@ Public Final Class Cooker
                           "{name} names {uri}, which is above the folder that's cooked", name)
         End If
         Return normalized.Slice(place.Length + 1, normalized.Length)
+    End Method
+
+    // `uri` as the path in res:// of the id it is, `pack/path` for `pack:path`, as the engine reads
+    // one: a pack's name of two or more of a-z, 0-9, and _, but res, so a disk's letter isn't one,
+    // and a path that doesn't start at a root; Null for what isn't an id.
+    Static Method IdPath(uri: String): String?
+        Local colon = uri.Find(":")
+        If colon == Null || colon < 2 Then Return Null
+        Local pack = uri.Slice(0, colon)
+        Local path = uri.Slice(colon + 1, uri.Length)
+        If pack == "res" || path == "" || path.StartsWith("/") || path.StartsWith("\\")
+            Return Null
+        End If
+        For byte In pack.Bytes
+            If !((byte >= 0x61 && byte <= 0x7A) || (byte >= 0x30 && byte <= 0x39) || byte == 0x5F)
+                Return Null
+            End If
+        End For
+        Return "{pack}/{path}"
     End Method
 
     // What's at `key` of `value`, an object; Null for none, or for no object.
