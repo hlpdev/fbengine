@@ -66,6 +66,15 @@ FBE_API uint64_t fbe_assets_load_async(int32_t kind, const char* path, bool line
 // cooker orders them, unless its sidecar says `optimize = false`, so its triangles and vertices
 // are its cook's, in the same order. False at first.
 FBE_API void fbe_assets_set_source(bool source);
+// What reads the URIs of the images and buffers of the models loaded from now on: given one, but a
+// data URI, and the model's res:// path, it writes what's read in the URI's place, a path from the
+// model's folder or a res:// one, to `into`, up to `room` bytes, and gives its length, more than
+// `room` when it needs more room, which it's called with again; -1 for the URI as it is. It's
+// called on the workers, several at once. NULL, as at first, reads each URI as it is.
+// NOLINTNEXTLINE(modernize-use-using)
+typedef int64_t (*fbe_assets_uri_resolver_t)(const char* uri, const char* model, char* into,
+                                             uint64_t room);
+FBE_API void fbe_assets_set_uri_resolver(fbe_assets_uri_resolver_t resolve);
 // A bytes load of the file at `path` on the workers, as fbe_assets_load_async's, of 2147483647
 // bytes at most, as many as an FB array holds, which more fails before they're allocated.
 FBE_API uint64_t fbe_assets_read_async(const char* path);

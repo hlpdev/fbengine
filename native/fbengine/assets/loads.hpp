@@ -37,6 +37,8 @@ struct load_options_t {
     transcode_t transcode = transcode_t::RGBA8;
     /// A file of more bytes than this is failed before they're allocated.
     std::uint64_t most = UINT64_MAX;
+    /// For models: the game's reading of the URIs of their images and buffers, if it's set one.
+    uri_resolver_t resolve = nullptr;
 };
 
 /// A load, and what it made once it's done: its kind's result and its file's import settings, or

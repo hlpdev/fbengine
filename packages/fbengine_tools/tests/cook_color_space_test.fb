@@ -196,22 +196,28 @@ Function ASidecarAgainstAModelsUseIsAnErrorInBoth() Throws IOError, GraphicsErro
     Expect(formats[0] != 0 && !IsSrgb(formats[0]))
 End Function
 
-// A model that names its lightmap by an id with no extension, as a release's pack does, has it
-// cooked as the numbers it reads it as, and draws from the pak as from its folder. An id of another
-// pack's file, not in the folder, is left to it.
+// A model that names its lightmap by an id of the game's own, read by the resolver it set, has it
+// cooked as the numbers it reads it as, and draws from the pak as from its folder. One the
+// resolver reads as another pack's file, not in the folder, is left to it.
 @Test
-Function AnImageAnIdNamesIsCookedAsItsModelReadsIt() Throws IOError, GraphicsError
+Function AnImageTheGamesResolverNamesIsCookedAsItsModelReadsIt() Throws IOError, GraphicsError
     If NoColorGpu() Then Skip("no GPU here")
     Window.SetHeadless(True)
     Defer Gpu.Stop()
+    Model.SetUriResolver(Function(uri: String, model: String): String?
+        If !uri.StartsWith("pack:") Then Return Null
+        Return "res://" + uri.Slice(5, uri.Length)
+    End Function)
+    Defer Model.ClearUriResolver()
     Local folder = Try TempDir()
     Defer Try? folder.Close()
     Local source = folder.Path / "source"
     Try Dir.CreateAll(source / "idpack")
     Try File.WriteBytes(source / "idpack" / "light.png", Flat(Color32(128, 128, 128, 255)))
-    Try File.WriteText(source / "idpack" / "room.gltf", Triangle(["idpack:light"], LIGHTMAP))
+    Try File.WriteText(source / "idpack" / "room.gltf",
+                       Triangle(["pack:idpack/light.png"], LIGHTMAP))
     Try File.WriteText(source / "idpack" / "other.gltf",
-                       Triangle(["otherpack:wall.png"], LIGHTMAP))
+                       Triangle(["pack:otherpack/wall.png"], LIGHTMAP))
     Try Cooker.CookFolder(source, folder.Path / "game.pak")
     Assets.MountFolder("res://", source)
     Local debug, was = Try Shown(["res://idpack/room.gltf"], [ModelMap.OCCLUSION])

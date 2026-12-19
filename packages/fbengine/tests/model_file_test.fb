@@ -826,3 +826,34 @@ Function ItsFilesNamesForMaterialsAndImagesReachIt() Throws IOError
     Expect(model.TextureNameOf(1) == "maps/b.png")
     Expect(model.TextureNameOf(0, ModelMap.NORMAL) == "")
 End Function
+
+// An image a model names by an id of the game's own is read where the game's resolver says, the
+// images a load reads after it's cleared as they are, which an id isn't.
+@Test
+Function AnImageTheGamesResolverNamesIsReadWhereItSays() Throws IOError
+    If NoGpu() Then Skip("no GPU here")
+    Window.SetHeadless(True)
+    Local image = Image(2, 2)
+    image.Fill(Color32(255, 0, 0, 255))
+    Local red = Png.Encode(image)
+    Local file = Gltf(1, "\"images\":[{{\"uri\":\"game:textures/red.png\"}}]," +
+                      "\"textures\":[{{\"source\":0}}]," +
+                      "\"materials\":[{{\"pbrMetallicRoughness\":" +
+                      "{{\"baseColorTexture\":{{\"index\":0}}}}}}]," +
+                      "\"nodes\":[{{\"name\":\"a\",\"mesh\":0}}],\"scenes\":[{{\"nodes\":[0]}}]")
+    Assets.MountFiles("res://file-ids", {"models/a.gltf": file, "textures/red.png": red})
+    Defer Assets.Unmount("res://file-ids")
+    Model.SetUriResolver(Function(uri: String, model: String): String?
+        If !uri.StartsWith("game:") || !model.StartsWith("res://file-ids/") Then Return Null
+        Return "res://file-ids/" + uri.Slice(5, uri.Length)
+    End Function)
+    Local model = Try Assets.Load<Model>("res://file-ids/models/a.gltf")
+    Defer model.Free()
+    Expect((model.TextureOf(0, ModelMap.BASE_COLOR)?.Width() ?? 0) == 2)
+    Model.ClearUriResolver()
+    Assets.ForgetLoaded("res://file-ids")
+    Local unread = ExpectThrows<IOError>(Assets.Load<Model>("res://file-ids/models/a.gltf"))
+    Expect(unread?.Kind == IOErrorKind.INVALID_DATA, unread?.Message ?? "it loaded")
+    Expect((unread?.Message ?? "").Contains("'game:textures/red.png' is a URI it doesn't read"),
+           unread?.Message ?? "")
+End Function

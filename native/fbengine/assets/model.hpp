@@ -238,6 +238,19 @@ inline constexpr std::string_view linear_cook = ".linear.ktx2";
 /// an image's says `srgb` and a model's `optimize`, and what; none for one that doesn't say.
 std::optional<bool> sidecar_says(std::string_view text, std::string_view key);
 
+/// A game's reading of the URIs a model's images and buffers have: given one and the model's res://
+/// path, it writes what's read in its place to `into`, up to `room` bytes, and gives its length,
+/// more than `room` when it needs more room, which it's called with again; -1 for the URI as it
+/// is. It's called on any thread, several at once. fbe_assets_set_uri_resolver's and
+/// fbe_cook_model_t's.
+using uri_resolver_t = std::int64_t (*)(const char* uri, const char* model, char* into,
+                                        std::uint64_t room);
+
+/// What `resolve` reads the URI `uri` of the model at `model` as, if it's set and reads it as
+/// anything.
+std::optional<std::string> resolve_uri(uri_resolver_t resolve, std::string_view uri,
+                                       std::string_view model);
+
 struct model_options_t {
     /// What Basis Universal KTX2 images are transcoded to.
     transcode_t transcode = transcode_t::RGBA8;
@@ -262,13 +275,15 @@ struct model_options_t {
     /// tried to, a file that isn't there too, as a decoded model's reads has them: hot reload
     /// loads it again when one of those changes, or comes.
     std::vector<std::string>* tried = nullptr;
+    /// What reads each URI of its images and buffers but a data URI first, if there's one: what
+    /// it gives is read in the URI's place, as the file's own are.
+    uri_resolver_t resolve = nullptr;
 };
 
 /// The glTF (or binary glTF) at `path`, whose `bytes` are read, with the buffers and images it
-/// names read from `files`: by relative paths, res:// ones, or ids, as `scpcb:textures/wall`,
-/// which is res://scpcb/textures/wall, and with no extension, the first of it as a PNG, JPEG
-/// (.jpg, then .jpeg), BMP, or KTX2 that's there. A file that isn't a glTF, or is broken, or names
-/// what isn't there, fails, as INVALID_DATA, or as reading what it names fails.
+/// names read from `files`: by relative paths or res:// ones, each what `options.resolve` makes of
+/// it, if it's set. A file that isn't a glTF, or is broken, or names what isn't there, fails, as
+/// INVALID_DATA, or as reading what it names fails.
 result_t<model_t> decode_model(const vfs::path_t& path, std::span<const std::uint8_t> bytes,
                                const vfs::view_t& files, const model_options_t& options);
 

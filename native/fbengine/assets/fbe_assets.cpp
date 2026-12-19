@@ -62,6 +62,9 @@ int32_t failure_of(fbe::vfs::failure_t failure) {
 // Whether loads read a game's source, as fbe_assets_set_source says.
 std::atomic<bool> from_source = false;
 
+// What reads models' URIs, as fbe_assets_set_uri_resolver says.
+std::atomic<assets::uri_resolver_t> uri_resolver = nullptr;
+
 // How the last load that gave 0 failed.
 thread_local int32_t load_failure = FBE_ASSETS_OTHER;
 
@@ -97,6 +100,7 @@ std::shared_ptr<assets::load_t> made(int32_t kind, const char* path, bool linear
     load->options.linear = linear;
     load->options.settings = settings;
     load->options.source = from_source;
+    load->options.resolve = uri_resolver;
     load->options.transcode = fbe::texture::device_transcode();
     load->files = fbe::vfs::files().view();
     return load;
@@ -155,6 +159,10 @@ FBE_API uint64_t fbe_assets_load_async(int32_t kind, const char* path, bool line
 
 FBE_API void fbe_assets_set_source(bool source) {
     from_source = source;
+}
+
+FBE_API void fbe_assets_set_uri_resolver(fbe_assets_uri_resolver_t resolve) {
+    uri_resolver = resolve;
 }
 
 FBE_API uint64_t fbe_assets_read_async(const char* path) {

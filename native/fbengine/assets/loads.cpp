@@ -123,6 +123,7 @@ void run_load_here(load_t& load, jobs_t* jobs) {
             // Its buffers' and images', each from before it's read, whether it decodes or not.
             .stamps = &load.stamps,
             .tried = &tried,
+            .resolve = load.options.resolve,
         };
         result_t<model_t> model = decode_model(load.path, *bytes, load.files, options);
         if (model) {

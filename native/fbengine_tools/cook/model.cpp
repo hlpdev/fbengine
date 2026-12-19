@@ -499,14 +499,18 @@ private:
     std::vector<std::optional<std::size_t>> m_accessor_map;
 };
 
-// A buffer's bytes: a binary glTF's or a data URI's already, the rest read from `files`, as the
-// engine reads them.
+// A buffer's bytes: a binary glTF's or a data URI's already, the rest read from `files`, each URI
+// as `resolve` reads it if it's set, as the engine reads them.
 std::expected<void, std::string> read_buffers(gltf::Asset& asset, const vfs::path_t& path,
-                                              const vfs::view_t& files) {
+                                              const vfs::view_t& files,
+                                              assets::uri_resolver_t resolve) {
     for (gltf::Buffer& buffer : asset.buffers) {
         blob_t bytes;
         if (const auto* uri = std::get_if<gltf::sources::URI>(&buffer.data)) {
-            vfs::result_t<vfs::path_t> named = vfs::resolve(path, uri->uri.string());
+            const std::optional<std::string> resolved =
+                assets::resolve_uri(resolve, uri->uri.string(), path.text());
+            vfs::result_t<vfs::path_t> named =
+                vfs::resolve(path, resolved ? std::string_view(*resolved) : uri->uri.string());
             if (!named) {
                 return std::unexpected(named.error().message);
             }
@@ -574,7 +578,7 @@ std::expected<bytes_t, error_t> cook_model(std::span<const std::uint8_t> bytes,
                                            const fbe_cook_model_t& options) {
     // What the engine wouldn't load isn't cooked, and what it would is safe to read here.
     assets::result_t<assets::model_t> checked =
-        assets::decode_model(path, bytes, files, { .images = false });
+        assets::decode_model(path, bytes, files, { .images = false, .resolve = options.resolve });
     if (!checked) {
         return std::unexpected(std::move(checked.error()));
     }
@@ -594,7 +598,8 @@ std::expected<bytes_t, error_t> cook_model(std::span<const std::uint8_t> bytes,
         return std::unexpected(invalid(std::string(gltf::getErrorMessage(parsed.error()))));
     }
     gltf::Asset asset = std::move(parsed.get());
-    if (std::expected<void, std::string> read = read_buffers(asset, path, files); !read) {
+    if (std::expected<void, std::string> read = read_buffers(asset, path, files, options.resolve);
+        !read) {
         return std::unexpected(other(read.error()));
     }
     cooker_t cooker(asset, options, rates);
@@ -604,7 +609,7 @@ std::expected<bytes_t, error_t> cook_model(std::span<const std::uint8_t> bytes,
     }
     // What's written is read back as the engine will, so a cook can't say it worked when it didn't.
     assets::result_t<assets::model_t> again =
-        assets::decode_model(path, *cooked, files, { .images = false });
+        assets::decode_model(path, *cooked, files, { .images = false, .resolve = options.resolve });
     if (!again) {
         return std::unexpected(other(
             std::format("the engine wouldn't load what it cooked: {}", again.error().message)));

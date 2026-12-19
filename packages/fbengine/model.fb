@@ -7,6 +7,7 @@ Import std.ffi
 Import std.io
 Import std.text
 Import "./assets"
+Import "./c/fbe_assets"
 Import "./c/fbe_model"
 Import "./c/fbe_gpu"
 Import "./c/fbe_scene"
@@ -60,10 +61,8 @@ End Class
 /// Hot reload puts a changed file in its place, and what each Spawn made is made again from it,
 /// under the root that Spawn gave, which stays where it is.
 ///
-/// A glTF names its images and buffers by paths from its folder, by `res://` paths, or by ids, a
-/// pack's name, of two or more of a-z, 0-9, and _, a colon, and a path in the pack: an image
-/// `"uri": "scpcb:textures/rooms/whitewall"` is res://scpcb/textures/rooms/whitewall, and with no
-/// extension, the first there of its .png, .jpg, .jpeg, .bmp, and .ktx2.
+/// A glTF names its images and buffers by paths from its folder or by `res://` paths, or in a way
+/// of the game's own, which SetUriResolver reads.
 ///
 /// Its Materials are what its file says, each map read from the Texture TextureOf says, with its
 /// UV set and what its UVs go through, drawn as a glTF unlit one's are, or as the renderer lights
@@ -101,6 +100,49 @@ Public Final Class Model Implements Asset
         roots = []
         freed = False
     End New
+
+    /// Has `resolve` read the URIs of the images and buffers of the models loaded from now on, and
+    /// of those fbengine_tools' Cooker cooks: given a URI, but a data URI, and the model's res://
+    /// path, it gives what's read in the URI's place, a path from the model's folder or a res://
+    /// one, or Null for the URI as it is. A game that names its textures by ids of its own, as
+    /// `"uri": "scpcb:textures/wall.png"`, gives each id's res:// path:
+    ///
+    /// ```
+    /// Model.SetUriResolver(Function(uri: String, model: String): String?
+    ///     If !uri.StartsWith("scpcb:") Then Return Null
+    ///     Return "res://scpcb/" + uri.Slice(6, uri.Length)
+    /// End Function)
+    /// ```
+    ///
+    /// It's called on the engine's workers, several at once, so it reaches only what's Sendable,
+    /// and a panic in it ends the program. A model loaded already keeps what it read until it's
+    /// loaded again.
+    @MainThread
+    Public Static Method SetUriResolver(resolve: Sendable Func(String, String): String?)
+        Lock uriResolver As held
+            held = resolve
+        End Lock
+        fbe_assets_set_uri_resolver(UriResolved)
+    End Method
+
+    /// Has each model's URIs read as they are again, as before SetUriResolver.
+    @MainThread
+    Public Static Method ClearUriResolver()
+        fbe_assets_set_uri_resolver(Null)
+        Lock uriResolver As held
+            held = AsItIs
+        End Lock
+    End Method
+
+    /// What the URI `uri` of the model at `model`, a res:// path, is read as: what SetUriResolver's
+    /// resolver gives, or Null for the URI as it is.
+    Public Static Method ResolvedUri(uri: String, model: String): String?
+        Local resolve: Sendable Func(String, String): String? = AsItIs
+        Lock uriResolver As held
+            resolve = held
+        End Lock
+        Return resolve(uri, model)
+    End Method
 
     /// Assets' kind of load for one, a model's, on a GPU started, so its KTX2s of UASTC are
     /// transcoded to what it samples. A GPU that can't start is what FromLoad throws. With the GPU
@@ -845,4 +887,33 @@ Package Function SharedTexture(path: String, srgb: Bool, filter: TextureFilter, 
         Throw IOError(kind, "{path}: {LastError()}", path)
     End If
     Return TextureHeld(handle)
+End Function
+
+// What reads models' URIs, as Model.SetUriResolver set it.
+Global uriResolver = Mutex<Sendable Func(String, String): String?>(AsItIs)
+
+// Each URI as it is.
+Function AsItIs(uri: String, model: String): String? => Null
+
+// What the native side calls to read a model's URI `uri`, of the model at `model`: what
+// Model.ResolvedUri gives, its bytes written to `into` if there's room for them, and how many there
+// are; -1 for the URI as it is.
+Function UriResolved(uri: CString, model: CString, into: Ptr<Int8>, room: UInt64): Int64
+    Local given = ""
+    Local from = ""
+    Unsafe
+        given = uri.ToString()
+        from = model.ToString()
+    End Unsafe
+    Local resolved = Model.ResolvedUri(given, from)
+    If resolved == Null Then Return -1
+    Local bytes = resolved.Bytes
+    If (bytes.Count As UInt64) <= room
+        Unsafe
+            For at = 0 Until bytes.Count
+                into[at] = bytes[at] As Int8
+            End For
+        End Unsafe
+    End If
+    Return bytes.Count As Int64
 End Function
