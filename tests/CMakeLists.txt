@@ -1949,9 +1949,11 @@ if(FBENGINE_FB_TESTS)
 endif()
 
 # fbengine's app area apart from its DLL: what it shows nothing for, and what a link opens, on
-# Windows read back through the shell; it opens nothing.
-add_executable(fbengine_app_tests app/app_tests.cpp "${PROJECT_SOURCE_DIR}/native/fbengine/app/link.cpp"
-               "${PROJECT_SOURCE_DIR}/native/fbengine/app/languages.cpp")
+# Windows read back through the shell; and the video driver core has SDL start. It opens nothing.
+add_executable(fbengine_app_tests app/app_tests.cpp core/driver_tests.cpp
+               "${PROJECT_SOURCE_DIR}/native/fbengine/app/link.cpp"
+               "${PROJECT_SOURCE_DIR}/native/fbengine/app/languages.cpp"
+               "${PROJECT_SOURCE_DIR}/native/fbengine/core/driver.cpp")
 target_include_directories(fbengine_app_tests PRIVATE "${PROJECT_SOURCE_DIR}/native/fbengine")
 target_link_libraries(fbengine_app_tests PRIVATE SDL3::SDL3-static Catch2::Catch2WithMain)
 if(WIN32)
@@ -2105,7 +2107,8 @@ endif()
 # test fonts.
 file(GLOB fbengine_text_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/native/fbengine/text/*.cpp")
 add_executable(fbengine_text_tests text/text_tests.cpp text/fuzz_tests.cpp ${fbengine_text_sources}
-               "${PROJECT_SOURCE_DIR}/native/fbengine/core/core.cpp")
+               "${PROJECT_SOURCE_DIR}/native/fbengine/core/core.cpp"
+               "${PROJECT_SOURCE_DIR}/native/fbengine/core/driver.cpp")
 target_include_directories(fbengine_text_tests PRIVATE "${PROJECT_SOURCE_DIR}/native/fbengine")
 target_compile_definitions(fbengine_text_tests PRIVATE FBE_BUILDING
                            FBE_VERSION="${FBENGINE_VERSION}"
@@ -2123,7 +2126,8 @@ catch_discover_tests(fbengine_text_tests TEST_PREFIX "text." ADD_TAGS_AS_LABELS
 # collide's masks against a brute force, from its sources and core's.
 add_executable(fbengine_collide_tests collide/collide_tests.cpp
                "${PROJECT_SOURCE_DIR}/native/fbengine/collide/collide.cpp"
-               "${PROJECT_SOURCE_DIR}/native/fbengine/core/core.cpp")
+               "${PROJECT_SOURCE_DIR}/native/fbengine/core/core.cpp"
+               "${PROJECT_SOURCE_DIR}/native/fbengine/core/driver.cpp")
 target_include_directories(fbengine_collide_tests PRIVATE "${PROJECT_SOURCE_DIR}/native/fbengine")
 target_compile_definitions(fbengine_collide_tests PRIVATE FBE_BUILDING
                            FBE_VERSION="${FBENGINE_VERSION}")

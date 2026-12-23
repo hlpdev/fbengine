@@ -231,6 +231,10 @@ good modern engine on its own. Every structural choice is checked against both.
   well over 144 on a GTX 1060-class GPU, so about 2 ms a frame for the engine, CPU and GPU: batched
   draws, culling, no per-object overhead per frame. Each milestone measures its test scenes
   against it.
+- **Linux's windows are X11's** (the user, 2026-12-22), through XWayland on a Wayland desktop, as
+  Steam's overlay doesn't draw over a Wayland window; Wayland's own where there's no X11. SDL alone
+  would choose Wayland on a desktop with its fifo-v1 protocol. A player's SDL_VIDEO_DRIVER, as
+  `SDL_VIDEO_DRIVER=wayland`, is kept over it (native/fbengine/core/driver.cpp).
 - **Depth and clip space**: targets and the screen use reversed 32-bit float depth, cleared to 0,
   1 at the near plane, compared GREATER_OR_EQUAL, and Vulkan's clip space, y down. Cameras build
   their own projections for it; std.math's `Perspective` and `Frustum` are the general ones,

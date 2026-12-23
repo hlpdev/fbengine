@@ -1,3 +1,4 @@
+#include "core/driver.hpp"
 #include "core/engine.hpp"
 #include "fbengine.h"
 
@@ -58,9 +59,7 @@ bool start_video() {
     if (video) {
         return true;
     }
-    if (headless) {
-        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
-    }
+    choose_driver(headless);
     // SDL otherwise turns a hidden cursor's frequent warps into relative mode by itself, above
     // about 33 frames a second, which changes MoveMouse's units with the frame rate; mouse look
     // asks for relative mode instead.
