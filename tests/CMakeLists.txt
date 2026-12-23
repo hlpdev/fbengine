@@ -2280,7 +2280,7 @@ if(FBENGINE_FB_TESTS)
 endif()
 
 # A soak of models sharing their image files' textures, on the GPU the tests use: 24 glTFs naming 4
-# PNGs, loaded and freed, 400 times, each round leaving as many of what the engine keeps as the
+# PNGs, loaded and freed, 1200 times, each round leaving as many of what the engine keeps as the
 # first did, by count, the heaps' blocks in use not rising by half a block a round, and the
 # process's memory not by more than 2 KiB a round; tests/shared_soak says how it went. It's run
 # with the validation layers off, as what's counted is every heap's blocks, the layers' too, and

@@ -1,7 +1,7 @@
 // A soak of models sharing their image files' textures, on the GPU ctest's tests use: each round,
 // 24 glTFs naming 4 PNGs, the PNGs another color each round, so other files to share by, are
 // mounted, loaded, and freed, some in the order they were loaded and some against it,
-// FBENGINE_SOAK_ITERATIONS times, 400 unless it says. What's judged is what's kept, by count: each
+// FBENGINE_SOAK_ITERATIONS times, 1200 unless it says. What's judged is what's kept, by count: each
 // round leaves as many shared textures, worlds, geometries, materials, entities, textures, loads,
 // and holds on assets as the first did, and no more waiting for a frame to be freed than a round
 // at first left; and the blocks the process's heaps have in use, whoever's they are, sampled
@@ -26,7 +26,9 @@ Import fbengine.c.fbe_gpu
 Import fbengine.c.fbe_scene
 
 // How much the process's memory may rise a round, steadily, in bytes: more than an allocator's
-// pages wander by, and less than a texture left behind, or a model's parts.
+// pages wander by, and less than a texture left behind, or a model's parts. Memory taken once, as
+// macOS's half a megabyte as the soak settles, tilts the line by up to one and a half times itself
+// over the rounds judged: 2.6 KiB a round over 300 of them, and 0.9 over the 900 there are.
 Const SOAK_RISE: Float64 = 2048.0
 
 // How many of the heaps' blocks in use may be added a round, steadily: under one, as a leak of
@@ -123,7 +125,7 @@ End Function
 
 // The rounds, and what they leave.
 Window.SetHeadless(True)
-Local iterations = Int.Parse(Env.Get("FBENGINE_SOAK_ITERATIONS") ?? "400") ?? 400
+Local iterations = Int.Parse(Env.Get("FBENGINE_SOAK_ITERATIONS") ?? "1200") ?? 1200
 // One round first, which starts the GPU and makes what the engine keeps, and the frames that free
 // what it left.
 Local wrong = Try Round(0, Texture.Count())
@@ -141,7 +143,7 @@ For round = 1 To iterations
     If wrong != "" Then Break
     wrong = Try Round(round, textures)
     Flip()
-    Local waits = fbe_gpu_waiting_frees() As Int
+    Local waits = fbe_gpu_waiting_frees()
     If round <= iterations / 8
         waiting = Max(waiting, waits)
     ElseIf wrong == "" && waits > waiting
