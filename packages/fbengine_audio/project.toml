@@ -1,6 +1,6 @@
 [project]
 name = "fbengine_audio"
-version = "1.8.2"
+version = "1.8.3"
 type = "library"
 license = "Apache-2.0"
 description = "fbengine's sound: sounds, channels, music streams, and 3D sound, on miniaudio."
