@@ -83,6 +83,8 @@ struct result_t {
     vec3_t end;
     std::vector<contact_t> contacts;
     std::vector<std::uint32_t> touched;
+    /// Whether it began in two surfaces, and so could have touched what's past its window.
+    bool began_in_two = false;
 };
 
 bool same(vec3_t a, vec3_t b) {
@@ -194,6 +196,9 @@ struct nearby_t {
     std::vector<std::uint32_t> indices;
     std::vector<std::array<vec3_t, 3>> under;
     std::vector<std::uint32_t> stack;
+    /// Whether the move began in two surfaces at once, once that's been looked at.
+    bool looked = false;
+    bool in_two = false;
 };
 
 /// The most of anything a thread's scratch keeps past a move, so one long sweep over a big terrain
@@ -404,6 +409,11 @@ void gather(const snapshot_t& snapshot, const mover_t& mover, float reach, nearb
     }
 }
 
+/// A place in the world in a mover's own space, where its ellipsoid is a sphere.
+vec3_t into_sphere(const mover_t& mover, vec3_t p) {
+    return { p.x, p.y * (mover.horizontal / mover.vertical), p.z };
+}
+
 /// Whether a touch, by its normal in sphere space, is on ground the mover climbs: back in the
 /// world, within its max slope of up.
 bool on_ground(const mover_t& mover, vec3_t normal) {
@@ -423,28 +433,210 @@ bool first_touch(const nearby_t& nearby, vec3_t c, vec3_t v, float r, hit_t& hit
     return found;
 }
 
+/// The point of a triangle nearest `p`.
+vec3_t nearest_on(const triangle_t& triangle, vec3_t p) {
+    const vec3_t under = p - triangle.normal * dot(triangle.normal, p - triangle.corners[0]);
+    if (inside(triangle, under)) {
+        return under;
+    }
+    vec3_t nearest;
+    float least = INFINITY;
+    for (std::size_t k = 0; k < 3; ++k) {
+        const vec3_t start = triangle.corners[k];
+        const vec3_t edge = triangle.corners[(k + 1) % 3] - start;
+        const vec3_t on =
+            start + edge * std::clamp(dot(p - start, edge) / dot(edge, edge), 0.0F, 1.0F);
+        if (length(p - on) < least) {
+            least = length(p - on);
+            nearest = on;
+        }
+    }
+    return nearest;
+}
+
+/// Whether a mover at `at` is in two surfaces at once, by more than rounding. A face and the next
+/// one round an edge are one: the nearest point of the second is on the first's plane.
+bool in_two(const nearby_t& nearby, vec3_t at, float r) {
+    struct touch_t {
+        vec3_t point;
+        vec3_t normal;
+    };
+    std::vector<touch_t> touches;
+    for (const triangle_t& triangle : nearby.triangles) {
+        if (dot(triangle.normal, at - triangle.corners[0]) < 0.0F) {
+            continue;
+        }
+        const vec3_t point = nearest_on(triangle, at);
+        if (length(at - point) < r - tiny) {
+            touches.push_back({ .point = point, .normal = normalize(at - point) });
+        }
+    }
+    for (const ellipsoid_t& ellipsoid : nearby.ellipsoids) {
+        const vec3_t inverse(1.0F / ellipsoid.radii.x, 1.0F / ellipsoid.radii.y,
+                             1.0F / ellipsoid.radii.z);
+        const vec3_t offset = at - ellipsoid.center;
+        const float across = length(offset * inverse);
+        if (across < 1.0F && (1.0F - across) * length(offset) > tiny) {
+            const vec3_t normal = normalize(offset * inverse * inverse);
+            touches.push_back({ .point = at - normal * r, .normal = normal });
+        }
+    }
+    constexpr float apart = 1e-4F;
+    for (std::size_t i = 0; i < touches.size(); ++i) {
+        for (std::size_t k = i + 1; k < touches.size(); ++k) {
+            const vec3_t between = touches[k].point - touches[i].point;
+            if (dot(between, touches[i].normal) > apart &&
+                dot(between, touches[k].normal) < -apart) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// The first touch of a push of a mover that may be in things already: as first_touch, but for what
+/// the push takes it no further into. A triangle and an ellipsoid are convex, so a push that
+/// begins going no nearer one never gets nearer it later: leaving those out misses nothing.
+bool first_touch_past(const nearby_t& nearby, vec3_t c, vec3_t v, float r, hit_t& hit) {
+    constexpr float level = 1e-4F;
+    const float nearer = -level * length(v);
+    bool found = false;
+    const auto keep = [&](const hit_t& touch) {
+        if (dot(touch.normal, v) < nearer && (!found || touch.time < hit.time)) {
+            hit = touch;
+            found = true;
+        }
+    };
+    for (const triangle_t& triangle : nearby.triangles) {
+        hit_t touch;
+        bool touched = false;
+        sweep_triangle(c, v, r, triangle, touch, touched);
+        if (touched) {
+            keep(touch);
+        }
+    }
+    for (const ellipsoid_t& ellipsoid : nearby.ellipsoids) {
+        hit_t touch;
+        bool touched = false;
+        sweep_ellipsoid(c, v, r, ellipsoid, touch, touched);
+        if (touched) {
+            keep(touch);
+        }
+    }
+    return found;
+}
+
+/// What faces a push more than this has the mover squeezed between it and what it's pushed out of.
+constexpr float squeezed = -0.5F;
+
+/// Where a mover pushed along `direction`, at most `most`, goes when squeezed: halfway across the
+/// gap along it, from what's `behind` it to the plane of what it touched ahead.
+vec3_t halfway(vec3_t at, vec3_t direction, float most, float behind, const hit_t& blocking) {
+    const float facing = dot(blocking.normal, direction);
+    const float ahead = std::fmax(dot(blocking.point - at, blocking.normal) / facing, 0.0F);
+    return at + direction * std::clamp((ahead - behind) * 0.5F, -behind, most);
+}
+
+/// Where a squeezed mover in more than two goes from `at` toward `to`, its middle through no face:
+/// only halfway to the first there is.
+vec3_t short_of(const nearby_t& nearby, vec3_t at, vec3_t to) {
+    hit_t hit;
+    bool found = false;
+    for (const triangle_t& triangle : nearby.triangles) {
+        sweep_triangle(at, to - at, 0.0F, triangle, hit, found);
+    }
+    return found ? at + (to - at) * (hit.time * 0.5F) : to;
+}
+
+/// As pushed_out, for a mover that began its move in two surfaces at once: one doesn't stop its
+/// push out of the other. The push goes along what's in its way, as far as takes it out, and no
+/// further than `most`, past which nothing was gathered.
+vec3_t freed(const nearby_t& nearby, vec3_t at, vec3_t wanted, vec3_t touched, float r,
+             float most) {
+    // Along others, a push goes at most this much of its way out of what it touched.
+    constexpr float least_out = 0.5F;
+    float left = length(wanted - at);
+    const vec3_t out = (wanted - at) * (1.0F / left);
+    vec3_t direction = out;
+    float outward = 1.0F;
+    vec3_t along;
+    for (int turned = 0; turned < 3; ++turned) {
+        const float far = std::fmin(left / outward, most);
+        const vec3_t going = direction * far;
+        hit_t blocking;
+        if (!first_touch_past(nearby, at, going, r, blocking)) {
+            return at + going;
+        }
+        if (dot(blocking.normal, direction) <= squeezed) {
+            const float behind = std::fmax(dot(at - touched, out), 0.0F) / outward;
+            return short_of(nearby, at, halfway(at, direction, far, behind, blocking));
+        }
+        at = at + going * blocking.time;
+        most -= far * blocking.time;
+        left = left * (1.0F - blocking.time);
+        // Along the one it would go further into, or, of two, the crease where they meet.
+        direction = out - blocking.normal * dot(out, blocking.normal);
+        if (turned > 0) {
+            const vec3_t crease = cross(along, blocking.normal);
+            direction = crease * dot(crease, out);
+        }
+        direction = normalize(direction);
+        outward = dot(direction, out);
+        if (outward < least_out) {
+            break;
+        }
+        along = blocking.normal;
+    }
+    return at;
+}
+
+/// Whether a move began in two surfaces at once, looked at once, when a push first needs it; if
+/// so, what's near is gathered again as far as its pushes can take it, which is further than its
+/// move alone.
+bool began_in_two(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby) {
+    if (!nearby.looked) {
+        nearby.looked = true;
+        nearby.in_two = in_two(nearby, into_sphere(mover, mover.from), mover.horizontal);
+        if (nearby.in_two) {
+            const float further = (2.0F * std::fmax(mover.horizontal, mover.vertical)) +
+                                  length(mover.to - mover.from);
+            gather(snapshot, mover, reach_of(snapshot, mover) + further, nearby);
+        }
+    }
+    return nearby.in_two;
+}
+
 /// Where a mover at `at`, in what it touched at `touched`, goes pushed out of it to `wanted`:
 /// there, unless something else is in the way, when it stops where that is; but between two that
 /// face each other, its middle goes halfway across the gap between them along the push, sharing the
 /// overlap, so squeezed below its diameter it sits in the gap's middle, never with its middle in
-/// either.
-vec3_t pushed_out(const nearby_t& nearby, vec3_t at, vec3_t wanted, vec3_t touched, float r) {
+/// either. A move that began in two surfaces at once, as a wall and the floor, is freed of them.
+vec3_t pushed_out(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby, vec3_t at,
+                  vec3_t wanted, vec3_t touched) {
+    const float r = mover.horizontal;
     const vec3_t push = wanted - at;
     const float size = length(push);
+    if (size <= 0.0F) {
+        return wanted;
+    }
     hit_t blocking;
-    if (size <= 0.0F || !first_touch(nearby, at, push, r, blocking)) {
+    const bool blocked = first_touch(nearby, at, push, r, blocking);
+    // A push out of little more than the skin can't go past what its move gathered.
+    if ((blocked || size > 3.0F * snapshot.world->collision_skin) &&
+        began_in_two(snapshot, mover, nearby)) {
+        const vec3_t started = into_sphere(mover, mover.from);
+        const float moved = length(into_sphere(mover, mover.to) - started);
+        const float most = std::fmax((2.0F * r) + moved - length(at - started), 0.0F);
+        return freed(nearby, at, wanted, touched, r, most);
+    }
+    if (!blocked) {
         return wanted;
     }
     const vec3_t direction = push * (1.0F / size);
-    const float facing = dot(blocking.normal, direction);
-    if (facing > -0.5F) {
+    if (dot(blocking.normal, direction) > squeezed) {
         return at + push * blocking.time;
     }
-    const float behind = length(at - touched);
-    // Two facing each other: halfway across the gap between them along the push, measured to the
-    // second's plane and back to what it touched.
-    const float ahead = std::fmax(dot(blocking.point - at, blocking.normal) / facing, 0.0F);
-    return at + direction * std::clamp((ahead - behind) * 0.5F, -behind, size);
+    return halfway(at, direction, size, length(at - touched), blocking);
 }
 
 /// After a move from `from` used up its iterations on its touches, the mover pushed out of every
@@ -497,7 +689,7 @@ vec3_t settle(const mover_t& mover, const nearby_t& nearby, vec3_t from, vec3_t 
 /// A move from `base` along `v` in sphere space, touching and sliding as the rules say, at most
 /// `iterations` times, never sliding higher than `ceiling` but up ground; gives where it ended and
 /// adds what it touched.
-vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, const nearby_t& nearby, vec3_t base,
+vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby, vec3_t base,
              vec3_t v, float ceiling, std::vector<hit_t>& hits) {
     const float r = mover.horizontal;
     const float skin = snapshot.world->collision_skin;
@@ -537,7 +729,8 @@ vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, const nearby_t& n
             // Touching it from the start, it may be in it, as when it moved into the mover: pushed
             // out skin away only as far as nothing else is, so a mover squeezed between two stays
             // where it is, never pushed into either.
-            base = pushed_out(nearby, at, hit.point + away * (r + skin), hit.point, r);
+            base =
+                pushed_out(snapshot, mover, nearby, at, hit.point + away * (r + skin), hit.point);
         } else {
             // Back the way it came until it's skin away from what it touched, never further back
             // than where this part of the move began: where it's been is clear, while a push off
@@ -593,12 +786,14 @@ vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, const nearby_t& n
         base = settle(mover, nearby, from, base, touched, r, skin, ceiling);
     }
     // Still in a face it moved away from, as when something closed on it from behind as it went
-    // the other way: pushed out of the deepest, as from a touch at its start. Only a mover that
-    // didn't move, or left a face it was in, can be.
-    const triangle_t* deepest = nullptr;
-    vec3_t foot;
-    float least = r;
-    if (still || left_a_face) {
+    // the other way: pushed out of the deepest, as from a touch at its start, and, if it started in
+    // two at once, of what's deepest then, a few times. Only a mover that didn't move, or left a
+    // face it was in, can be.
+    constexpr int most_pushes = 4;
+    for (int push = 0; (still || left_a_face) && push < most_pushes; ++push) {
+        const triangle_t* deepest = nullptr;
+        vec3_t foot;
+        float least = r;
         for (const triangle_t& triangle : nearby.triangles) {
             vec3_t under;
             float distance = 0.0F;
@@ -608,13 +803,14 @@ vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, const nearby_t& n
                 least = distance;
             }
         }
-    }
-    if (deepest != nullptr) {
+        if (deepest == nullptr || (push > 0 && !began_in_two(snapshot, mover, nearby))) {
+            break;
+        }
         vec3_t wanted = foot + deepest->normal * (r + skin);
         if (!on_ground(mover, deepest->normal)) {
             wanted.y = std::fmin(wanted.y, std::fmax(ceiling, base.y));
         }
-        base = pushed_out(nearby, base, wanted, foot, r);
+        base = pushed_out(snapshot, mover, nearby, base, wanted, foot);
     }
     return base;
 }
@@ -629,6 +825,8 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
     const auto into = [squash](vec3_t p) { return vec3_t(p.x, p.y * squash, p.z); };
     const auto out = [squash](vec3_t p) { return vec3_t(p.x, p.y / squash, p.z); };
     gather(snapshot, mover, reach_of(snapshot, mover), nearby);
+    nearby.looked = false;
+    nearby.in_two = false;
     const vec3_t start = into(mover.from);
     const vec3_t wanted = into(mover.to) - start;
     // No slide along what's steeper than ground takes a mover higher than its move rises, and its
@@ -686,6 +884,7 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
     keep_some(nearby.stack);
     result_t result;
     result.end = out(end);
+    result.began_in_two = nearby.in_two;
     for (const hit_t& hit : hits) {
         const target_t& target = snapshot.targets[hit.target];
         contact_t contact;
@@ -946,7 +1145,7 @@ void collide(std::uint32_t world_slot) {
         kept_move_t& last = keep.moves[mover.entity];
         const std::uint64_t made = entities.made[mover.entity];
         bool again = as_last && last.world == handle && last.call + 1 == call &&
-                     last.made == made && moves_as(mover, last.mover);
+                     last.made == made && moves_as(mover, last.mover) && !last.result.began_in_two;
         if (again) {
             vec3_t low;
             vec3_t high;

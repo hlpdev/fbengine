@@ -66,8 +66,9 @@ End Struct
 /// itself, so a moving door pushes nothing, but a mover it closed on is pushed out of it at the
 /// next Collide, moving or not, only as far as nothing else is; between two facing each other, its
 /// middle goes to the middle of the gap, so a squeezed one is in neither, unless one closes faster
-/// than its radius in a frame and passes over its middle first. A mover already within its radius
-/// of a face, an edge, or a corner touches it only going further in. A slide along ground, within
+/// than its radius in a frame and passes over its middle first. A mover put down a little into two
+/// at once, as a wall and the floor, is pushed out of both. A mover already within its radius of a
+/// face, an edge, or a corner touches it only going further in. A slide along ground, within
 /// the mover's MaxSlope of level, may raise it as far as the slope goes; along anything steeper,
 /// edges and corners too, no more than the move's own rise and its StepHeight. Each move is worked
 /// out on its own; what it touches at one time goes by the order those entities were made. Moving

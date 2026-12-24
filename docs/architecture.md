@@ -140,8 +140,10 @@ good modern engine on its own. Every structural choice is checked against both.
   - Where it differs from Blitz3D, on purpose: targets are where they are now, never swept, so
     one moving into a mover pushes it out only as far as nothing else is; squeezed between two
     facing each other, the mover's middle goes to the middle of the gap, never inside either,
-    unless one closes faster than its radius in a frame and passes over its middle first. An
-    ellipsoid target keeps both its radii; a box turns and scales with its entity. A mover whose
+    unless one closes faster than its radius in a frame and passes over its middle first. A move
+    that begins in two surfaces at once, as a mover put down beside a wall can be, is freed: its
+    push out of one goes along the other, not stopped by it. Only such a move is, so every other
+    ends where it did before there was this. An ellipsoid target keeps both its radii; a box turns and scales with its entity. A mover whose
     touches use up its World's iterations (8 by default) is pushed out of every plane it still
     touches at once, where that leaves it less in them, and stops there, unless it's still
     further in than where the move began, as along a crease into a narrowing wedge: then it

@@ -555,6 +555,223 @@ TEST_CASE("a mover squeezed by one closing wall against a still one stays betwee
     }
 }
 
+TEST_CASE("a mover a little into a floor and a wall at once walks out of both", "[scene]") {
+    // Where one in either alone goes, in 60 moves of 0.03 along x, away from the wall, falling
+    // 0.01.
+    const auto walked = [](float x, float y) {
+        const test_world_t world;
+        const std::uint64_t floor = level(world.handle, fbe_geometry_plane(1));
+        fbe_entity_set_scale(floor, 10.0F, 1.0F, 10.0F, FBE_SPACE_LOCAL);
+        const std::uint64_t wall = level(world.handle, fbe_geometry_cube());
+        fbe_entity_set_scale(wall, 1.0F, 5.0F, 10.0F, FBE_SPACE_LOCAL);
+        fbe_entity_set_position(wall, -1.0F, 0.0F, 0.0F, FBE_SPACE_WORLD);
+        const std::uint64_t made = mover(world.handle, x, y, 0.0F, 0.3F);
+        for (int tick = 0; tick < 60; ++tick) {
+            move(world.handle, made, 0.03F, -0.01F, 0.0F);
+        }
+        return position(made);
+    };
+    const fbe_vec3_t in_wall = walked(0.295F, 0.305F);
+    const fbe_vec3_t in_floor = walked(0.305F, 0.295F);
+    const fbe_vec3_t in_both = walked(0.295F, 0.295F);
+    CHECK(in_wall.x > 2.0F);
+    CHECK(in_floor.x > 2.0F);
+    CHECK(std::fabs(in_both.x - in_wall.x) < 0.02F);
+    CHECK(std::fabs(in_both.y - in_wall.y) < 0.001F);
+}
+
+namespace {
+
+/// A wall whose face passes through the origin, facing `angle` about y from +X, 12 long, 10 high,
+/// and `thick` thick: a box, or a cube mesh.
+std::uint64_t wall_facing(std::uint64_t world, float angle, float thick, bool mesh) {
+    std::uint64_t made = 0;
+    const fbe::scene::vec3_t normal(std::cos(angle), 0.0F, std::sin(angle));
+    if (mesh) {
+        made = level(world, fbe_geometry_cube());
+        fbe_entity_set_scale(made, thick * 0.5F, 5.0F, 6.0F, FBE_SPACE_LOCAL);
+        fbe_entity_set_position(made, -normal.x * thick * 0.5F, 0.0F, -normal.z * thick * 0.5F,
+                                FBE_SPACE_WORLD);
+    } else {
+        made = box(world, extent(-thick, -5.0F, -6.0F, 0.0F, 5.0F, 6.0F));
+    }
+    // About y, a turn takes +X toward -Z.
+    fbe_entity_set_rotation(made, 0.0F, std::sin(-angle * 0.5F), 0.0F, std::cos(-angle * 0.5F),
+                            FBE_SPACE_WORLD);
+    return made;
+}
+
+/// Where a middle is `first` from a wall facing `one` and `second` from one facing `other`.
+fbe::scene::vec3_t in_corner(float one, float other, float first, float second) {
+    const float across = std::sin(other - one);
+    return { ((first * std::sin(other)) - (second * std::sin(one))) / across, 0.0F,
+             ((second * std::cos(one)) - (first * std::cos(other))) / across };
+}
+
+} // namespace
+
+TEST_CASE("a mover a little into two walls of a corner and its floor walks out of them",
+          "[scene]") {
+    std::mt19937 random(11); // NOLINT(bugprone-random-generator-seed)
+    std::uniform_real_distribution<float> any(0.0F, 1.0F);
+    const float pi = std::numbers::pi_v<float>;
+    int stuck = 0;
+    int through = 0;
+    int still_in = 0;
+    for (int round = 0; round < 300; ++round) {
+        const test_world_t world;
+        const bool mesh = round % 2 == 0;
+        // A corner from 65 degrees to 170 across, turned any way; a square one, not turned, first.
+        const float corner = round < 2 ? pi * 0.5F : pi * (0.36F + (0.58F * any(random)));
+        const float one = round < 2 ? 0.0F : 2.0F * pi * any(random);
+        const float other = one + pi - corner;
+        wall_facing(world.handle, one, 0.05F, mesh);
+        wall_facing(world.handle, other, 0.05F, mesh);
+        const std::uint64_t floor = level(world.handle, fbe_geometry_plane(4));
+        fbe_entity_set_scale(floor, 20.0F, 1.0F, 20.0F, FBE_SPACE_LOCAL);
+        // Up to 0.01 into each, as tall as a person every third.
+        const float tall = round % 3 == 0 ? 0.9F : 0.3F;
+        const auto depth = [&] { return 0.0005F + (0.0095F * any(random)); };
+        const fbe::scene::vec3_t start = in_corner(one, other, 0.3F - depth(), 0.3F - depth());
+        const std::uint64_t made = fbe_entity_create(world.handle, 0, FBE_ENTITY_PIVOT);
+        fbe_entity_set_collision_group(made, mover_group);
+        fbe_entity_set_collision_radius(made, 0.3F, tall);
+        fbe_entity_set_position(made, start.x, tall - depth(), start.z, FBE_SPACE_WORLD);
+        fbe_entity_reset_collisions(made);
+        fbe_world_collide(world.handle);
+        // Out along the corner's middle, or along one wall, out of the corner.
+        const float middle = (one + other) * 0.5F;
+        const float way = round % 5 < 3 ? middle : one + (0.5F * pi);
+        const auto from = [&](float facing) {
+            const fbe_vec3_t at = position(made);
+            return (at.x * std::cos(facing)) + (at.z * std::sin(facing));
+        };
+        for (int tick = 0; tick < 60; ++tick) {
+            move(world.handle, made, std::cos(way) * 0.03F, -0.01F, std::sin(way) * 0.03F);
+            through += from(one) <= 0.0F || from(other) <= 0.0F || position(made).y <= 0.0F ? 1 : 0;
+        }
+        const fbe_vec3_t at = position(made);
+        stuck += std::hypot(at.x - start.x, at.z - start.z) < 1.5F ? 1 : 0;
+        still_in += from(one) < 0.2999F || from(other) < 0.2999F || at.y < tall - 0.0001F ? 1 : 0;
+    }
+    CHECK(stuck == 0);
+    CHECK(through == 0);
+    CHECK(still_in == 0);
+}
+
+TEST_CASE("a mover a little into a floor and a post's edge, or a ball, walks out of both",
+          "[scene]") {
+    for (const bool ball : { false, true }) {
+        const test_world_t world;
+        const std::uint64_t floor = level(world.handle, fbe_geometry_plane(1));
+        fbe_entity_set_scale(floor, 10.0F, 1.0F, 10.0F, FBE_SPACE_LOCAL);
+        if (ball) {
+            // As high as the mover's middle, so its side is upright there.
+            const std::uint64_t made = fbe_entity_create(world.handle, 0, FBE_ENTITY_PIVOT);
+            fbe_entity_set_collision_group(made, level_group);
+            fbe_entity_set_collision_radius(made, 0.5F, 0.5F);
+            fbe_entity_set_position(made, -0.5F, 0.295F, 0.0F, FBE_SPACE_WORLD);
+        } else {
+            const std::uint64_t post =
+                box(world.handle, extent(-0.5F, -5.0F, -0.5F, 0.5F, 5.0F, 0.5F));
+            // An eighth turn, its edge at the origin.
+            fbe_entity_set_rotation(post, 0.0F, 0.38268343F, 0.0F, 0.92387953F, FBE_SPACE_WORLD);
+            fbe_entity_set_position(post, -0.70710678F, 0.0F, 0.0F, FBE_SPACE_WORLD);
+        }
+        const std::uint64_t made = mover(world.handle, 0.295F, 0.295F, 0.0F, 0.3F);
+        for (int tick = 0; tick < 60; ++tick) {
+            move(world.handle, made, 0.03F, -0.01F, 0.0F);
+        }
+        CAPTURE(ball);
+        CHECK(position(made).x > 2.0F);
+        CHECK(position(made).y > 0.2999F);
+    }
+}
+
+TEST_CASE("a mover left standing in two walls and a floor comes out of them all", "[scene]") {
+    for (const float corner : { 0.36F, 0.5F, 0.8F }) {
+        const test_world_t world;
+        const float pi = std::numbers::pi_v<float>;
+        const float other = pi - (pi * corner);
+        wall_facing(world.handle, 0.0F, 1.0F, false);
+        wall_facing(world.handle, other, 1.0F, false);
+        const std::uint64_t floor = level(world.handle, fbe_geometry_plane(1));
+        fbe_entity_set_scale(floor, 20.0F, 1.0F, 20.0F, FBE_SPACE_LOCAL);
+        const fbe::scene::vec3_t start = in_corner(0.0F, other, 0.296F, 0.293F);
+        const std::uint64_t made = mover(world.handle, start.x, 0.295F, start.z, 0.3F);
+        for (int tick = 0; tick < 8; ++tick) {
+            fbe_world_collide(world.handle);
+        }
+        const fbe_vec3_t at = position(made);
+        CAPTURE(corner);
+        CHECK(at.x >= 0.2999F);
+        CHECK((at.x * std::cos(other)) + (at.z * std::sin(other)) >= 0.2999F);
+        CHECK(at.y >= 0.2999F);
+        CHECK(std::hypot(at.x - start.x, at.y - 0.295F, at.z - start.z) < 0.05F);
+        // And from there along either wall.
+        for (int tick = 0; tick < 60; ++tick) {
+            move(world.handle, made, 0.0F, -0.01F, other > 0.0F ? 0.03F : -0.03F);
+        }
+        CHECK(std::fabs(position(made).z - at.z) > 1.5F);
+    }
+}
+
+TEST_CASE("a mover squeezed between two walls and in the floor ends mid gap, on the floor",
+          "[scene]") {
+    // Walls 0.5 apart, and a mover 0.6 across put 0.02 off the middle and 0.005 into the floor,
+    // walking along them or into one.
+    for (const fbe::scene::vec3_t& walk : {
+             fbe::scene::vec3_t(0.0F, -0.01F, 0.03F),
+             fbe::scene::vec3_t(0.01F, -0.01F, 0.0F),
+             fbe::scene::vec3_t(-0.01F, -0.01F, 0.02F),
+             fbe::scene::vec3_t(0.0F, 0.0F, 0.0F),
+         }) {
+        const test_world_t world;
+        box(world.handle, extent(-1.25F, -5.0F, -9.0F, -0.25F, 5.0F, 9.0F));
+        box(world.handle, extent(0.25F, -5.0F, -9.0F, 1.25F, 5.0F, 9.0F));
+        const std::uint64_t floor = level(world.handle, fbe_geometry_plane(1));
+        fbe_entity_set_scale(floor, 20.0F, 1.0F, 20.0F, FBE_SPACE_LOCAL);
+        const std::uint64_t made = mover(world.handle, 0.02F, 0.295F, 0.0F, 0.3F);
+        for (int tick = 0; tick < 30; ++tick) {
+            move(world.handle, made, walk.x, walk.y, walk.z);
+            CHECK(std::fabs(position(made).x) < 0.25F);
+            CHECK(position(made).y > 0.29F);
+        }
+        // Standing, it's pushed out of the walls, its deepest; falling, out of the floor too.
+        move(world.handle, made, 0.0F, -0.01F, 0.0F);
+        const fbe_vec3_t at = position(made);
+        CAPTURE(walk.x, walk.z);
+        CHECK(std::fabs(at.x) < 0.002F);
+        CHECK(at.y > 0.2999F);
+        CHECK(at.y < 0.305F);
+    }
+}
+
+TEST_CASE("a mover pushed out of a corner isn't pushed through a wall beside it", "[scene]") {
+    // In a floor and a wall, with a third wall, 0.02 thin, from just past touching it to well in
+    // it, across the way out of the wall.
+    for (const float beside : { 0.62F, 0.604F, 0.6F, 0.58F, 0.5F, 0.4F, 0.3F }) {
+        const test_world_t world;
+        box(world.handle, extent(-1.0F, -5.0F, -5.0F, 0.0F, 5.0F, 5.0F));
+        box(world.handle, extent(beside, -5.0F, -5.0F, beside + 0.02F, 5.0F, 5.0F));
+        const std::uint64_t floor = level(world.handle, fbe_geometry_plane(1));
+        fbe_entity_set_scale(floor, 20.0F, 1.0F, 20.0F, FBE_SPACE_LOCAL);
+        const std::uint64_t made =
+            mover(world.handle, std::fmin(0.295F, beside * 0.45F), 0.295F, 0.0F, 0.3F);
+        CAPTURE(beside);
+        for (int tick = 0; tick < 40; ++tick) {
+            move(world.handle, made, 0.03F, -0.01F, 0.002F);
+            REQUIRE(position(made).x > 0.0F);
+            REQUIRE(position(made).x < beside);
+            REQUIRE(position(made).y > 0.29F);
+        }
+        if (beside < 0.6F) {
+            CHECK(std::fabs(position(made).x - (beside * 0.5F)) < 0.002F);
+        }
+        CHECK(position(made).y > 0.2999F);
+    }
+}
+
 TEST_CASE("a mover over a refitted mesh ends where one over a fresh copy of it does", "[scene]") {
     std::mt19937 random(4); // NOLINT(bugprone-random-generator-seed)
     std::uniform_real_distribution<float> nudge(-0.3F, 0.3F);

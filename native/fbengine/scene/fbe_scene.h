@@ -1208,8 +1208,9 @@ FBE_API int32_t fbe_entity_can_see(uint64_t entity, uint64_t target);
 // pushes nothing, but a mover it closed on is pushed out of it at the World's next collide,
 // moving or not, only as far as nothing else is; between two facing each other, its middle goes to
 // the middle of the gap, so a squeezed one is in neither, unless one closes faster than its radius
-// in a frame and passes over its middle first. A mover already within its radius of a face, an
-// edge, or a corner touches it only going further in. A slide along ground, within the mover's max
+// in a frame and passes over its middle first. A mover put down a little into two at once, as a
+// wall and the floor, is pushed out of both. A mover already within its radius of a face, an edge,
+// or a corner touches it only going further in. A slide along ground, within the mover's max
 // slope of level, may raise it as far as the slope goes; along anything steeper, edges and corners
 // too, no more than the move's own rise and its step height. A mover that touched no ground in its
 // move but rests on some, within twice the skin of it where the move ended, touches that too, at a
