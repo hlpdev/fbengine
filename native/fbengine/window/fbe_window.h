@@ -47,6 +47,17 @@ FBE_API bool fbe_window_is_open(void);
 FBE_API void fbe_window_set_title(const char* title);
 FBE_API const char* fbe_window_title(void);
 
+// The largest side an icon can have.
+#define FBE_WINDOW_ICON_MOST 1024
+// The window's icon, `size` by `size` pixels of RGBA8, rows packed top first, copied, which can be
+// set before it's open and stays for every window after; false for a size that isn't 1 to
+// FBE_WINDOW_ICON_MOST. Windows, X11, and Wayland's desktops with xdg-toplevel-icon show it as the
+// window's, and macOS as the app's in the Dock; anywhere else, as another Wayland desktop or
+// offscreen, it does nothing.
+FBE_API bool fbe_window_set_icon(const uint8_t* pixels, int32_t size);
+// Its pixels as they were set, good until it's set again, and its size; null and 0 with none.
+FBE_API const uint8_t* fbe_window_icon(int32_t* size);
+
 // The window's size in the desktop's units, and in pixels, which a high DPI display has more
 // of; and how many pixels a unit is. 0 without a window.
 FBE_API int32_t fbe_window_width(void);

@@ -145,6 +145,14 @@ fbengine_set_warnings(fbengine_scene_internal_tests)
 catch_discover_tests(fbengine_scene_internal_tests TEST_PREFIX "scene.internal."
                      DL_PATHS "${fbengine_test_dll_paths}")
 
+# The window's insides: its icon, made the size Windows shows it at.
+add_executable(fbengine_window_internal_tests window/icon_tests.cpp)
+target_link_libraries(fbengine_window_internal_tests PRIVATE Catch2::Catch2WithMain
+                      fbengine_internal)
+fbengine_set_warnings(fbengine_window_internal_tests)
+catch_discover_tests(fbengine_window_internal_tests TEST_PREFIX "window.internal."
+                     DL_PATHS "${fbengine_test_dll_paths}")
+
 # A golden image update takes only a passing test's images: the hidden test that fails after its
 # check, run updating, has to leave its image unwritten.
 add_test(NAME gpu.golden_updates_only_from_passing_tests
@@ -1459,7 +1467,9 @@ if(FBENGINE_FB_TESTS)
       "pixels-drawn-over=the GPU changed the texture after its pixels came to the CPU, so they're put there again to be written"
       "lod-bias=a LOD bias is -16 to 16, not 17"
       "anisotropy=anisotropy is 1, for none, to 16, not 0.5"
-      "screen-samples=the screen draws 1, 2, 4, or 8 samples a pixel, not 3")
+      "screen-samples=the screen draws 1, 2, 4, or 8 samples a pixel, not 3"
+      "icon-not-square=a window's icon is square, not 32 by 16"
+      "icon-too-big=an icon is 1 to 1024 pixels on a side, not 1025")
   foreach(case IN LISTS fbengine_texture_panics)
     string(FIND "${case}" "=" split)
     string(SUBSTRING "${case}" 0 ${split} name)

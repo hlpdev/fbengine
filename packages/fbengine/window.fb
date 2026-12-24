@@ -4,6 +4,7 @@
 Import std.core
 Import std.ffi
 Import std.math
+From std.image Import Image
 Import "./c/fbe_core"
 Import "./c/fbe_window"
 
@@ -78,6 +79,39 @@ Public Final Class Window
     @MainThread Public Static Method Title(): String
         Unsafe
             Return fbe_window_title().ToString()
+        End Unsafe
+    End Method
+
+    /// Sets the window's icon, in its corner, the taskbar, and Alt+Tab, which can be before it's
+    /// open, and which every window opened after has: a square `image`, 1 to 1024 pixels on a side,
+    /// 256 being enough for most, or it panics. On macOS it's the program's in the Dock, until it
+    /// ends. On Linux it's shown by X11, and by a Wayland desktop with the xdg-toplevel-icon
+    /// protocol; it does nothing on a Wayland desktop without it, which shows the icon the program's
+    /// .desktop file names, nor offscreen. An .ico isn't an image std.image loads: a game keeps its
+    /// icon as a PNG too.
+    @MainThread @PanicsAtCaller
+    Public Static Method SetIcon(image: Image)
+        If image.Width != image.Height
+            Panic("a window's icon is square, not {image.Width} by {image.Height}")
+        End If
+        Local taken = False
+        Unsafe
+            taken = fbe_window_set_icon(image.Pixels.Pointer(), image.Width)
+        End Unsafe
+        If !taken Then Panic(LastError())
+    End Method
+
+    /// A copy of the icon SetIcon was last given, or Null, whether or not the desktop shows it.
+    @MainThread Public Static Method Icon(): Image?
+        Unsafe
+            Local size: Int32 = 0
+            Local pixels = fbe_window_icon(AddressOf(size))
+            If size == 0 Then Return Null
+            Local image = Image(size, size)
+            For i = 0 To image.Pixels.Count - 1
+                image.Pixels[i] = pixels[i]
+            End For
+            Return image
         End Unsafe
     End Method
 

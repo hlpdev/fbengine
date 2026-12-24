@@ -17,6 +17,8 @@ Public Const FBE_WINDOW_SIMULATE_RESTORE: Int32 = 4
     Public Field pixel_density: Float32
 End Struct
 
+Public Const FBE_WINDOW_ICON_MOST: Int32 = 1024
+
 Public Extern "C" Lib "fbengine_native"
     Function fbe_window_set_headless(headless: Bool): Bool
     Function fbe_window_headless(): Bool
@@ -25,6 +27,8 @@ Public Extern "C" Lib "fbengine_native"
     Function fbe_window_is_open(): Bool
     Function fbe_window_set_title(title: CString)
     Function fbe_window_title(): CString
+    Function fbe_window_set_icon(pixels: Ptr<UInt8>, size: Int32): Bool
+    Function fbe_window_icon(size: Ptr<Int32>): Ptr<UInt8>
     Function fbe_window_width(): Int32
     Function fbe_window_height(): Int32
     Function fbe_window_pixel_width(): Int32

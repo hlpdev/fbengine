@@ -3,13 +3,16 @@
 #include "core/engine.hpp"
 #include "fbengine.h"
 #include "gpu/gpu.hpp"
+#include "window/icon.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <SDL3/SDL.h>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -18,6 +21,9 @@ constexpr std::int32_t largest = 16384;
 
 SDL_Window* window = nullptr;
 std::string title;
+// The icon's pixels, and its size, 0 for none.
+std::vector<std::uint8_t> icon;
+std::int32_t icon_size = 0;
 std::int32_t current_mode = FBE_WINDOW_WINDOWED;
 bool resizable = false;
 
@@ -165,6 +171,10 @@ FBE_API bool fbe_window_open(int32_t width, int32_t height, int32_t wanted) {
             window = nullptr;
             return false;
         }
+        if (icon_size > 0) {
+            // A desktop that takes none leaves the window with its own.
+            (void)fbe::show_icon(window, icon, icon_size);
+        }
         const SDL_WindowFlags now = SDL_GetWindowFlags(window);
         closed = false;
         focused = (now & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -257,6 +267,26 @@ FBE_API void fbe_window_set_title(const char* text) {
 
 FBE_API const char* fbe_window_title(void) {
     return title.c_str();
+}
+
+FBE_API bool fbe_window_set_icon(const uint8_t* pixels, int32_t size) {
+    if (pixels == nullptr || size < 1 || size > FBE_WINDOW_ICON_MOST) {
+        return fbe::fail(
+            std::format("an icon is 1 to {} pixels on a side, not {}", FBE_WINDOW_ICON_MOST, size));
+    }
+    const auto side = static_cast<std::size_t>(size);
+    icon.assign(pixels, pixels + (side * side * 4));
+    icon_size = size;
+    if (window != nullptr) {
+        // A desktop that takes none leaves the window with its own.
+        (void)fbe::show_icon(window, icon, icon_size);
+    }
+    return true;
+}
+
+FBE_API const uint8_t* fbe_window_icon(int32_t* size) {
+    *size = icon_size;
+    return icon_size > 0 ? icon.data() : nullptr;
 }
 
 FBE_API int32_t fbe_window_width(void) {

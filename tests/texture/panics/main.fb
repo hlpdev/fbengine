@@ -1,8 +1,9 @@
-// Texture's panics, and the GPU's and the screen's settings', each a mistake a game can make,
+// Texture's panics, and the GPU's, the screen's, and the window's settings', each a mistake a game can make,
 // which fb test can't catch: ctest runs this with a case's name and checks it panics with the
 // case's message.
 
 Import std.core
+From std.image Import Image
 Import std.math
 Import std.os
 Import fbengine
@@ -59,6 +60,10 @@ Function Run(name: String) Throws GraphicsError
             Try Gpu.SetAnisotropy(0.5)
         Case "screen-samples"
             Try Screen.SetSamples(3)
+        Case "icon-not-square"
+            Window.SetIcon(Image(32, 16))
+        Case "icon-too-big"
+            Window.SetIcon(Image(1025, 1025))
         Default
             Panic("no such case as {name}")
     End Select

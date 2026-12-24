@@ -1,6 +1,7 @@
 // The window and the displays, offscreen, as every test's are.
 
 Import std.core
+From std.image Import Image
 Import std.math
 Import std.os
 Import std.test
@@ -38,6 +39,32 @@ Function AWindowNothingCoversIsSafeAllOver() Throws GraphicsError
            Rect(0, 0, Window.PixelWidth() As Float, Window.PixelHeight() As Float))
     EndGraphics()
     Expect(Window.SafeArea() == Rect(0, 0, 0, 0))
+End Function
+
+// An icon's kept from before the window's open to the next one, and is a copy; where the OS takes
+// none, as offscreen, the window opens and goes on all the same.
+@Test
+Function AWindowHasTheIconItsGiven() Throws GraphicsError
+    Window.SetHeadless(True)
+    Local icon = Image(64, 64)
+    icon.Fill(Color32(200, 100, 50, 255))
+    Window.SetIcon(icon)
+    Try Graphics(320, 200)
+    icon.Fill(Color32(0, 0, 0, 0))
+    Local shown = Window.Icon()
+    Assert(shown != Null)
+    Expect(shown.Width == 64 && shown.Height == 64)
+    Expect(shown.Pixels[0] == 200 && shown.Pixels[1] == 100 && shown.Pixels[2] == 50)
+    Expect(shown.Pixels[64 * 64 * 4 - 1] == 255)
+    EndGraphics()
+    Try Graphics(320, 200)
+    Defer EndGraphics()
+    Expect(Window.Icon() != Null)
+    Window.SetIcon(Image(16, 16))
+    Local other = Window.Icon()
+    Assert(other != Null)
+    Expect(other.Width == 16)
+    Expect(Window.Open())
 End Function
 
 @Test
