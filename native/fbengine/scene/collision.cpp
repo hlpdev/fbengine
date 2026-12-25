@@ -125,13 +125,45 @@ struct kept_target_t {
     target_t target;
 };
 
-/// A mover's last move, by its entity's slot: what it was, and where it ended and what it touched.
+/// A move a mover made: how it went, where it ended and what it touched, and the collide it was
+/// last gone by at.
 struct kept_move_t {
+    bool made = false;
+    std::uint64_t call = 0;
+    mover_t mover;
+    result_t result;
+};
+
+/// A mover's last two moves, by its entity's slot, and the collide it was last in. Two, as a game
+/// that collides twice a tick has a body it holds make two that take turns.
+struct kept_moves_t {
     std::uint64_t world = 0;
     std::uint64_t call = 0;
     std::uint64_t made = 0;
-    mover_t mover;
-    result_t result;
+    std::array<kept_move_t, 2> moves;
+    /// Which it made last.
+    std::size_t last = 0;
+
+    [[nodiscard]] const result_t& result() const {
+        return moves[last].result;
+    }
+};
+
+/// The box of a target that changed, came, or went, where it was or where it is.
+struct change_t {
+    std::uint32_t entity = 0;
+    std::int32_t group = 0;
+    vec3_t min;
+    vec3_t max;
+    /// The furthest along X any up to it in order reaches, once they're in order.
+    float furthest = 0.0F;
+};
+
+/// What changed at a collide, put in order along X once enough moves have asked after it that
+/// looking at only those near each is worth it.
+struct changes_t {
+    std::vector<change_t> boxes;
+    std::size_t asked = 0;
 };
 
 /// What a World's last collide had: its targets in the order moves read them, each's place there
@@ -144,6 +176,10 @@ struct world_kept_t {
     std::vector<std::pair<std::uint32_t, std::int32_t>> collisions;
     std::int32_t iterations = 0;
     float skin = 0.0F;
+    /// What had changed at it, and whether it went by the rules of the one before: a move from
+    /// that one is as good now only by both.
+    changes_t changed;
+    bool as_before = false;
 };
 
 /// What collides keep, by World and entity slot. Never freed, as the scratches aren't; only the
@@ -151,7 +187,7 @@ struct world_kept_t {
 struct kept_t {
     std::vector<world_kept_t> worlds;
     std::vector<kept_target_t> targets;
-    std::vector<kept_move_t> moves;
+    std::vector<kept_moves_t> moves;
 };
 
 kept_t& kept() {
@@ -1140,11 +1176,63 @@ void build_target(std::uint32_t entity, std::int32_t shape, std::uint32_t geomet
     }
 }
 
+/// Whether any mover's group collides with a target's.
+bool touched_by_any(const world_t& world, std::int32_t group) {
+    return std::ranges::any_of(world.collisions, [group](const auto& rule) {
+        return static_cast<std::int32_t>(rule.first & 0xFFFFU) == group &&
+               rule.second != FBE_RESPONSE_NONE;
+    });
+}
+
+/// Puts what changed in order along X, each with how far any up to it reaches. One that's not a
+/// number is everywhere, as meet has it.
+void put_in_order(std::vector<change_t>& boxes) {
+    const auto start = [](const change_t& change) {
+        return std::isnan(change.min.x) ? -INFINITY : change.min.x;
+    };
+    std::ranges::sort(boxes, {}, start);
+    float furthest = -INFINITY;
+    for (change_t& change : boxes) {
+        furthest = std::fmax(furthest, std::isnan(change.max.x) ? INFINITY : change.max.x);
+        change.furthest = furthest;
+    }
+}
+
+/// Whether nothing of what changed is what a mover's move could have come of: what's in the box it
+/// gathered, of a group its own collides with, and isn't the mover.
+bool untouched(const world_t& world, const kept_move_t& kept, changes_t& changed) {
+    constexpr std::size_t worth_order = 16;
+    std::vector<change_t>& boxes = changed.boxes;
+    if (boxes.empty()) {
+        return true;
+    }
+    if (++changed.asked == worth_order) {
+        put_in_order(boxes);
+    }
+    const vec3_t low = kept.result.low;
+    const vec3_t high = kept.result.high;
+    auto first = boxes.begin();
+    if (changed.asked >= worth_order) {
+        first = std::ranges::lower_bound(boxes, low.x, {}, &change_t::furthest);
+    }
+    for (auto change = first; change != boxes.end(); ++change) {
+        if (changed.asked >= worth_order && change->min.x > high.x) {
+            break;
+        }
+        if (meet(change->min, change->max, low, high) && change->entity != kept.mover.entity &&
+            response_of(world, kept.mover.group, change->group) != FBE_RESPONSE_NONE) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Moves a World's movers, each from where its last move ended to where it is, as their groups'
 /// rules say, against a snapshot of its targets. What a collide works out is kept for the next:
 /// each target, built again only when what it's built from changed, and each move, which a mover
-/// that moves as it did then, as one standing still does, goes by again when no target whose box
-/// meets what it gathered changed, came, or went, so a still crowd costs little.
+/// that moves as it did then or the time before, as one standing still does, goes by again when no
+/// target whose box meets what it gathered changed, came, or went since, so a still crowd costs
+/// little.
 void collide(std::uint32_t world_slot) {
     scene_t& s = scene();
     entities_t& entities = s.entities;
@@ -1173,8 +1261,19 @@ void collide(std::uint32_t world_slot) {
     here.skin = world.collision_skin;
     targets_built = 0;
 
-    // The boxes of the targets that changed, came, or went, where they were and are.
-    std::vector<std::pair<vec3_t, vec3_t>> changed;
+    // The boxes of the targets that changed, came, or went, where they were and are, but for those
+    // no rule has touched. What's asked of them is by the same rules as were then.
+    changes_t changed;
+    const auto change = [&](const target_t& target) {
+        if (touched_by_any(world, target.group)) {
+            changed.boxes.push_back({
+                .entity = target.entity,
+                .group = target.group,
+                .min = target.min,
+                .max = target.max,
+            });
+        }
+    };
     std::vector<std::uint32_t> members;
     bool came = false;
     std::vector<mover_t> movers;
@@ -1269,7 +1368,7 @@ void collide(std::uint32_t world_slot) {
         was.center = center;
         was.shaped_by = shaped_by;
         was.version = version;
-        changed.emplace_back(was.target.min, was.target.max);
+        change(was.target);
         ++targets_built;
     }
     // Where each that was there last time and isn't as it was then was.
@@ -1279,7 +1378,7 @@ void collide(std::uint32_t world_slot) {
         const bool there = now.world == handle && now.call == call;
         went = went || !there;
         if (!there || now.built == call) {
-            changed.emplace_back(here.targets[i].min, here.targets[i].max);
+            change(here.targets[i]);
         }
     }
     // As the entities were made, not as their slots are, which frees elsewhere reuse: touches that
@@ -1311,30 +1410,46 @@ void collide(std::uint32_t world_slot) {
     std::vector<std::uint32_t> working;
     for (std::uint32_t i = 0; i < movers.size(); ++i) {
         const mover_t& mover = movers[i];
-        kept_move_t& last = keep.moves[mover.entity];
+        kept_moves_t& kept = keep.moves[mover.entity];
         const std::uint64_t made = entities.made[mover.entity];
-        const bool again =
-            as_last && last.world == handle && last.call + 1 == call && last.made == made &&
-            moves_as(mover, last.mover) && std::ranges::none_of(changed, [&last](const auto& box) {
-                return meet(box.first, box.second, last.result.low, last.result.high);
-            });
-        last.world = handle;
-        last.call = call;
-        last.made = made;
-        last.mover = mover;
-        if (!again) {
-            working.push_back(i);
+        // One that wasn't in the last collide has nothing that's known to be so still.
+        if (!as_last || kept.world != handle || kept.call + 1 != call || kept.made != made) {
+            kept.moves[0].made = false;
+            kept.moves[1].made = false;
         }
+        const auto again = [&](const kept_move_t& move) {
+            if (!move.made || !moves_as(mover, move.mover) || !untouched(world, move, changed)) {
+                return false;
+            }
+            // Made at the collide before the last, it's by what changed at that too.
+            return move.call + 1 == call || (move.call + 2 == call && here.as_before &&
+                                             untouched(world, move, here.changed));
+        };
+        kept.world = handle;
+        kept.call = call;
+        kept.made = made;
+        if (!again(kept.moves[kept.last])) {
+            kept.last = 1 - kept.last;
+            if (!again(kept.moves[kept.last])) {
+                kept.moves[kept.last].made = true;
+                kept.moves[kept.last].mover = mover;
+                working.push_back(i);
+            }
+        }
+        kept.moves[kept.last].call = call;
     }
+    here.changed = std::move(changed);
+    here.as_before = as_last;
     moves_worked = working.size();
     for_each_move(working.size(), [&](std::size_t i, nearby_t& nearby) {
         const mover_t& mover = movers[working[i]];
-        keep.moves[mover.entity].result = move(snapshot, mover, nearby);
+        kept_moves_t& kept = keep.moves[mover.entity];
+        kept.moves[kept.last].result = move(snapshot, mover, nearby);
     });
     gathered_by_moves = 0;
     begun_in_two = 0;
     for (const std::uint32_t i : working) {
-        const result_t& result = keep.moves[movers[i].entity].result;
+        const result_t& result = keep.moves[movers[i].entity].result();
         gathered_by_moves += result.gathered;
         begun_in_two += result.began_in_two ? 1 : 0;
     }
@@ -1349,14 +1464,14 @@ void collide(std::uint32_t world_slot) {
     std::ranges::stable_sort(applying, {}, [&movers](std::uint32_t i) { return movers[i].depth; });
     for (const std::uint32_t i : applying) {
         const mover_t& mover = movers[i];
-        const vec3_t end = keep.moves[mover.entity].result.end;
+        const vec3_t end = keep.moves[mover.entity].result().end;
         if (!same(end, mover.to)) {
             set_world_position(mover.entity, end);
         }
         entities.colliders[mover.entity].previous = end;
     }
     for (const mover_t& mover : movers) {
-        const result_t& result = keep.moves[mover.entity].result;
+        const result_t& result = keep.moves[mover.entity].result();
         collider_t& collider = entities.colliders[mover.entity];
         for (std::size_t c = 0; c < result.contacts.size(); ++c) {
             const contact_t& contact = result.contacts[c];

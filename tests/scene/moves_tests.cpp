@@ -4,6 +4,7 @@
 #include "fbengine.h"
 #include "scene/scene.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
@@ -362,13 +363,136 @@ TEST_CASE("a body held in two surfaces is worked out once, till something its pu
     CHECK(place_of(body).x == free.x);
 }
 
+// A game can collide twice a tick, so a body a script holds has two moves that take turns: put
+// back and gone to the held place from where it was pushed, and standing there. Each is worked out
+// once, and kept through the other's turn.
+TEST_CASE("a body's two moves that take turns are each worked out once, till what's near changes",
+          "[scene]") {
+    const level_t level;
+    static_cast<void>(level.flat(1, 0.0F, 0.0F, 0.0F));
+    static_cast<void>(level.flat(1, 0.0F, 0.0F, 0.0F, quarter));
+    const std::uint64_t block = level.block(3.0F, 0.0F, 0.0F);
+    const std::uint64_t body = level.body();
+    fbe_world_set_collision(level.world, mover_group, mover_group, FBE_RESPONSE_SLIDE);
+    // To the held place from where it is, and put there.
+    const auto gone = [&] {
+        fbe_entity_set_position(body, 0.15F, 0.15F, 0.0F, FBE_SPACE_WORLD);
+        fbe_world_collide(level.world);
+        return fbe::scene::moves_worked_out();
+    };
+    const auto put = [&] {
+        level.hold(body, 0.15F, 0.15F, 0.0F);
+        return fbe::scene::moves_worked_out();
+    };
+    const auto settled = [&] {
+        for (int tick = 0; tick < 3; ++tick) {
+            static_cast<void>(put());
+            static_cast<void>(gone());
+        }
+        CHECK(put() == 0);
+        const fbe_vec3_t at = place_of(body);
+        CHECK(gone() == 0);
+        return at;
+    };
+    CHECK(put() == 1);
+    CHECK(gone() == 1);
+    for (int tick = 0; tick < 4; ++tick) {
+        CHECK(put() == 0);
+        CHECK(gone() == 0);
+    }
+    const fbe_vec3_t free = settled();
+    const auto block_at = [&](float x) {
+        fbe_entity_set_position(block, x, 0.0F, 0.0F, FBE_SPACE_WORLD);
+    };
+    SECTION("something moved into it on the other's turn") {
+        CHECK(put() == 0);
+        block_at(1.03F);
+        static_cast<void>(gone());
+        CHECK(put() == 1);
+        CHECK(place_of(body).x < free.x - 0.01F);
+    }
+    SECTION("something that comes on the other's turn and goes before its own") {
+        CHECK(put() == 0);
+        block_at(1.03F);
+        static_cast<void>(gone());
+        block_at(3.0F);
+        CHECK(put() == 1);
+        CHECK(place_of(body).x == free.x);
+    }
+    SECTION("something made on the other's turn, and freed") {
+        CHECK(put() == 0);
+        const std::uint64_t more = level.block(1.03F, 0.0F, 0.0F);
+        static_cast<void>(gone());
+        SECTION("after it") {
+            CHECK(put() == 1);
+            CHECK(place_of(body).x < free.x - 0.01F);
+        }
+        fbe_entity_free(more);
+        CHECK(put() == 1);
+        CHECK(place_of(body).x == free.x);
+    }
+    SECTION("something near gone on the other's turn, and back") {
+        block_at(1.03F);
+        const fbe_vec3_t squeezed = settled();
+        CHECK(squeezed.x < free.x - 0.01F);
+        CHECK(put() == 0);
+        block_at(3.0F);
+        static_cast<void>(gone());
+        block_at(1.03F);
+        CHECK(put() == 1);
+        CHECK(place_of(body).x == squeezed.x);
+    }
+    SECTION("the rules on the other's turn, and back") {
+        CHECK(put() == 0);
+        fbe_world_set_collision(level.world, mover_group, level_group, FBE_RESPONSE_STOP);
+        CHECK(gone() == 1);
+        fbe_world_set_collision(level.world, mover_group, level_group, FBE_RESPONSE_SLIDE);
+        CHECK(put() == 1);
+        CHECK(place_of(body).x == free.x);
+    }
+    SECTION("the skin on the other's turn, and back") {
+        const float skin = fbe_world_collision_skin(level.world);
+        CHECK(put() == 0);
+        fbe_world_set_collision_skin(level.world, skin * 2.0F);
+        CHECK(gone() == 1);
+        fbe_world_set_collision_skin(level.world, skin);
+        CHECK(put() == 1);
+    }
+    SECTION("a collide it wasn't in") {
+        CHECK(put() == 0);
+        fbe_entity_set_hidden(body, true);
+        block_at(1.03F);
+        fbe_world_collide(level.world);
+        fbe_entity_set_hidden(body, false);
+        CHECK(put() == 1);
+        CHECK(place_of(body).x < free.x - 0.01F);
+    }
+    SECTION("its radius on the other's turn, and back") {
+        CHECK(put() == 0);
+        fbe_entity_set_collision_radius(body, 0.25F, 0.25F);
+        CHECK(gone() == 1);
+        fbe_entity_set_collision_radius(body, 0.3F, 0.3F);
+        CHECK(put() == 0);
+        CHECK(place_of(body).x == free.x);
+    }
+    SECTION("only something further off") {
+        CHECK(put() == 0);
+        block_at(2.5F);
+        CHECK(gone() == 0);
+        block_at(3.0F);
+        CHECK(put() == 0);
+    }
+}
+
 // Held in corners at random depths, as things drift about them: each is where it would be had
 // every move been worked out.
 TEST_CASE("bodies held in two surfaces are kept where they'd be worked out to be", "[scene]") {
-    const auto run = [](bool keeping) {
+    const auto run = [](bool keeping, bool twice, bool among) {
         fbe::scene::set_collide_keeping(keeping);
         const level_t level;
-        fbe_world_set_collision(level.world, mover_group, mover_group, FBE_RESPONSE_SLIDE);
+        if (among) {
+            fbe_world_set_collision(level.world, mover_group, mover_group, FBE_RESPONSE_SLIDE);
+        }
         std::minstd_rand random(3); // NOLINT(bugprone-random-generator-seed)
         const auto between = [&random](float low, float high) {
             return low + ((high - low) * static_cast<float>(random() % 10000) / 10000.0F);
@@ -391,16 +515,17 @@ TEST_CASE("bodies held in two surfaces are kept where they'd be worked out to be
         }
         std::vector<std::uint32_t> bits;
         std::size_t worked = 0;
-        for (int tick = 0; tick < 120; ++tick) {
+        const auto drift = [&](std::size_t which) {
+            fbe_entity_translate(blocks[which % blocks.size()], between(-0.2F, 0.2F),
+                                 between(-0.2F, 0.2F), between(-0.2F, 0.2F), FBE_SPACE_WORLD);
+        };
+        const auto collide = [&](bool put) {
             for (std::size_t i = 0; i < bodies.size(); ++i) {
                 fbe_entity_set_position(bodies[i], held[i].x, held[i].y, held[i].z,
                                         FBE_SPACE_WORLD);
-                fbe_entity_reset_collisions(bodies[i]);
-            }
-            if (tick % 4 == 0) {
-                fbe_entity_translate(blocks[static_cast<std::size_t>(tick / 4) % blocks.size()],
-                                     between(-0.2F, 0.2F), between(-0.2F, 0.2F),
-                                     between(-0.2F, 0.2F), FBE_SPACE_WORLD);
+                if (put) {
+                    fbe_entity_reset_collisions(bodies[i]);
+                }
             }
             fbe_world_collide(level.world);
             worked += fbe::scene::moves_worked_out();
@@ -409,16 +534,54 @@ TEST_CASE("bodies held in two surfaces are kept where they'd be worked out to be
                 bits.push_back(std::bit_cast<std::uint32_t>(at.x));
                 bits.push_back(std::bit_cast<std::uint32_t>(at.y));
                 bits.push_back(std::bit_cast<std::uint32_t>(at.z));
+                std::array<fbe_collision_t, 8> touched{};
+                const std::int32_t count =
+                    fbe_entity_collisions(body, touched.data(), touched.size());
+                bits.push_back(static_cast<std::uint32_t>(count));
+                for (std::int32_t i = 0; i < std::min(count, 8); ++i) {
+                    const fbe_collision_t& touch = touched[static_cast<std::size_t>(i)];
+                    bits.push_back(std::bit_cast<std::uint32_t>(touch.point.x));
+                    bits.push_back(std::bit_cast<std::uint32_t>(touch.normal.y));
+                }
+            }
+        };
+        for (std::size_t tick = 0; tick < 160; ++tick) {
+            if (tick % 8 == 0) {
+                drift(tick / 8);
+            }
+            // One that's there on one turn and not the other, for a while.
+            const bool comes = twice && tick % 32 < 3;
+            const std::uint64_t block = blocks[(tick / 32) % blocks.size()];
+            if (comes) {
+                fbe_entity_translate(block, 0.0F, 0.0F, 0.6F, FBE_SPACE_WORLD);
+            }
+            collide(true);
+            if (comes) {
+                fbe_entity_translate(block, 0.0F, 0.0F, -0.6F, FBE_SPACE_WORLD);
+            }
+            if (twice) {
+                if (tick % 8 == 4) {
+                    drift(tick / 8);
+                }
+                collide(false);
             }
         }
         fbe::scene::set_collide_keeping(true);
         return std::pair(bits, worked);
     };
-    const auto kept = run(true);
-    const auto worked = run(false);
-    CHECK(kept.first == worked.first);
-    // Not for want of keeping any.
-    CHECK(kept.second < worked.second / 2);
+    for (const bool twice : { false, true }) {
+        for (const bool among : { false, true }) {
+            CAPTURE(twice, among);
+            const auto kept = run(true, twice, among);
+            const auto worked = run(false, twice, among);
+            CHECK(kept.first == worked.first);
+            // Not for want of keeping any: but bodies that collide twice a tick, pushed out and
+            // put back, are each a change to those beside them each time.
+            if (!twice || !among) {
+                CHECK(kept.second < worked.second / 2);
+            }
+        }
+    }
 }
 
 // One flat floor's triangles are one surface, however small they are; what's in the floor and a

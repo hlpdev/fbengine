@@ -146,11 +146,13 @@ good modern engine on its own. Every structural choice is checked against both.
     ends where it did before there was this. A flat piece is one surface however many triangles it's
     split into, and what's near is gathered again only as far as a push sweeps, as a floor of small
     triangles has many in a wide box; the move's kept for the next collide as any is, by all it
-    gathered. An ellipsoid target keeps both its radii; a box turns and scales with its entity. A
-    mover whose touches use up its World's iterations (8 by default) is pushed out of every plane it
-    still touches at once, where that leaves it less in them, and stops there, unless it's still
-    further in than where the move began, as along a crease into a narrowing wedge: then it stays
-    where it was.
+    gathered. A mover's last two moves are kept, as a game that collides twice a tick has a body it
+    holds make two that take turns: the one before last is gone by again only if nothing near it
+    changed at either collide since. An ellipsoid target keeps both its radii; a box turns and
+    scales with its entity. A mover whose touches use up its World's iterations (8 by default) is
+    pushed out of every plane it still touches at once, where that leaves it less in them, and stops
+    there, unless it's still further in than where the move began, as along a crease into a
+    narrowing wedge: then it stays where it was.
   - The skin keeps a mover off what it touches: it backs away the way it came, never pushed off
     along the face's normal into something it was leaving, and goes on with what it backed off
     along the face. Long walks among turned solids measured it at most 0.00004 in, over 200 seeds
