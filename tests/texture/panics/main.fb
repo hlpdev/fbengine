@@ -1,6 +1,6 @@
-// Texture's panics, and the GPU's, the screen's, and the window's settings', each a mistake a game can make,
-// which fb test can't catch: ctest runs this with a case's name and checks it panics with the
-// case's message.
+// Texture's panics, and the GPU's, the screen's, and the window's settings', each a mistake a game
+// can make, which fb test can't catch: ctest runs this with a case's name and checks it panics with
+// the case's message.
 
 Import std.core
 From std.image Import Image

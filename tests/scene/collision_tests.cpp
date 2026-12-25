@@ -716,6 +716,35 @@ TEST_CASE("a mover left standing in two walls and a floor comes out of them all"
     }
 }
 
+// Barely in both of a corner a little wider than square, standing, the push out of the first wall
+// goes free of the second, so it's only as it's pushed out of that that its move is seen to have
+// begun in two, and what's near is gathered again: the second's still the one it's pushed out of,
+// whatever the wider gather finds first.
+TEST_CASE("a mover barely in two walls is pushed out of each, whatever's further off", "[scene]") {
+    const test_world_t world;
+    // Made before the walls, so it's gathered before them, and past what a mover standing gathers.
+    // Its eight triangles put a wall's top where the second wall's face was.
+    const std::uint64_t further = level(world.handle, fbe_geometry_plane(2));
+    fbe_entity_set_scale(further, 0.05F, 1.0F, 0.05F, FBE_SPACE_LOCAL);
+    const float pi = std::numbers::pi_v<float>;
+    for (const float corner : { 0.52F, 0.56F, 0.6F }) {
+        const float other = pi - (pi * corner);
+        const std::uint64_t one_wall = wall_facing(world.handle, 0.0F, 1.0F, false);
+        const std::uint64_t other_wall = wall_facing(world.handle, other, 1.0F, false);
+        const fbe::scene::vec3_t start = in_corner(0.0F, other, 0.2985F, 0.2986F);
+        fbe_entity_set_position(further, start.x, -0.6F, start.z, FBE_SPACE_WORLD);
+        const std::uint64_t made = mover(world.handle, start.x, 0.0F, start.z, 0.3F);
+        const fbe_vec3_t at = position(made);
+        CAPTURE(corner, start.x, start.z, at.x, at.y, at.z);
+        CHECK(at.x >= 0.2999F);
+        CHECK((at.x * std::cos(other)) + (at.z * std::sin(other)) >= 0.2999F);
+        CHECK(std::hypot(at.x - start.x, at.y, at.z - start.z) < 0.01F);
+        fbe_entity_free(made);
+        fbe_entity_free(one_wall);
+        fbe_entity_free(other_wall);
+    }
+}
+
 TEST_CASE("a mover squeezed between two walls and in the floor ends mid gap, on the floor",
           "[scene]") {
     // Walls 0.5 apart, and a mover 0.6 across put 0.02 off the middle and 0.005 into the floor,

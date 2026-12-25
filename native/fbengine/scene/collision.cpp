@@ -791,23 +791,26 @@ vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby,
     // face it was in, can be.
     constexpr int most_pushes = 4;
     for (int push = 0; (still || left_a_face) && push < most_pushes; ++push) {
-        const triangle_t* deepest = nullptr;
+        // Its normal, not the triangle: seeing whether it began in two can gather them all again.
+        bool found = false;
+        vec3_t facing;
         vec3_t foot;
         float least = r;
         for (const triangle_t& triangle : nearby.triangles) {
             vec3_t under;
             float distance = 0.0F;
             if (in_face(base, r, triangle, under, distance) && distance < least - tiny) {
-                deepest = &triangle;
+                found = true;
+                facing = triangle.normal;
                 foot = under;
                 least = distance;
             }
         }
-        if (deepest == nullptr || (push > 0 && !began_in_two(snapshot, mover, nearby))) {
+        if (!found || (push > 0 && !began_in_two(snapshot, mover, nearby))) {
             break;
         }
-        vec3_t wanted = foot + deepest->normal * (r + skin);
-        if (!on_ground(mover, deepest->normal)) {
+        vec3_t wanted = foot + facing * (r + skin);
+        if (!on_ground(mover, facing)) {
             wanted.y = std::fmin(wanted.y, std::fmax(ceiling, base.y));
         }
         base = pushed_out(snapshot, mover, nearby, base, wanted, foot);

@@ -143,11 +143,11 @@ good modern engine on its own. Every structural choice is checked against both.
     unless one closes faster than its radius in a frame and passes over its middle first. A move
     that begins in two surfaces at once, as a mover put down beside a wall can be, is freed: its
     push out of one goes along the other, not stopped by it. Only such a move is, so every other
-    ends where it did before there was this. An ellipsoid target keeps both its radii; a box turns and scales with its entity. A mover whose
-    touches use up its World's iterations (8 by default) is pushed out of every plane it still
-    touches at once, where that leaves it less in them, and stops there, unless it's still
-    further in than where the move began, as along a crease into a narrowing wedge: then it
-    stays where it was.
+    ends where it did before there was this. An ellipsoid target keeps both its radii; a box turns
+    and scales with its entity. A mover whose touches use up its World's iterations (8 by default)
+    is pushed out of every plane it still touches at once, where that leaves it less in them, and
+    stops there, unless it's still further in than where the move began, as along a crease into a
+    narrowing wedge: then it stays where it was.
   - The skin keeps a mover off what it touches: it backs away the way it came, never pushed off
     along the face's normal into something it was leaving, and goes on with what it backed off
     along the face. Long walks among turned solids measured it at most 0.00004 in, over 200 seeds
