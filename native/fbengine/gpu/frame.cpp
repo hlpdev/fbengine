@@ -8,9 +8,10 @@
 // with every frame, or with the last one submitted. An allocation the device has no room for frees
 // nothing itself: the exported call it failed, holding nothing, frees what the frames submitted
 // left and runs again, and only if there's still no room submits what's recorded, waits, frees
-// that too, and runs a last time. And the
-// counters of what the last frame did, its GPU time read from its timestamps once the GPU's done
-// with it.
+// that too, and runs a last time. A program that uploads and frees but doesn't flip has what's
+// recorded submitted, and what that left freed, whenever too much waits, as such a call begins.
+// And the counters of what the last frame did, its GPU time read from its timestamps once the
+// GPU's done with it.
 
 #include "core/engine.hpp"
 #include "fbengine.h"
@@ -33,6 +34,7 @@ struct carried_t {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer uploads = VK_NULL_HANDLE;
     std::vector<std::function<void()>> garbage;
+    VkDeviceSize garbage_bytes = 0;
 };
 
 std::vector<carried_t> carried;
@@ -63,6 +65,9 @@ struct submitting_t {
         --submitting;
     }
 };
+
+/// The most bytes let wait for the frame being recorded before it's submitted to free them.
+VkDeviceSize waiting_limit = fbe::gpu::most_waiting;
 
 /// The most allocations a test lets the device have, below 0 for all it has.
 std::int64_t allocation_limit = -1;
@@ -100,6 +105,7 @@ void collect(fbe::gpu::frame_t& frame) {
     // A free can leave more for later, which goes on the list again, after these.
     const std::vector<std::function<void()>> garbage = std::move(frame.garbage);
     frame.garbage.clear();
+    frame.garbage_bytes = 0;
     for (const std::function<void()>& free : garbage) {
         free();
     }
@@ -220,9 +226,14 @@ bool submit(const fbe::gpu::device_t& gpu, fbe::gpu::frame_t& frame, VkSemaphore
         VkCommandPool pool = frame.pool;
         VkCommandBuffer uploads = frame.uploads;
         if (result != VK_ERROR_DEVICE_LOST && fbe::gpu::make_frame_commands(gpu, frame)) {
-            carried.push_back(
-                { .pool = pool, .uploads = uploads, .garbage = std::move(frame.garbage) });
+            carried.push_back({
+                .pool = pool,
+                .uploads = uploads,
+                .garbage = std::move(frame.garbage),
+                .garbage_bytes = frame.garbage_bytes,
+            });
             frame.garbage.clear();
+            frame.garbage_bytes = 0;
             // Writes that were passes in the frame's commands go into the graph again, first.
             fbe::gpu::carry_passes();
         } else {
@@ -325,18 +336,20 @@ std::size_t waiting_frees() {
     return waiting + with_next.size();
 }
 
-void after_frame(std::function<void()> free) {
+void after_frame(std::function<void()> free, VkDeviceSize bytes) {
     // Begun first, so what's left goes with this frame, not one whose beginning frees it now.
-    begin().garbage.push_back(std::move(free));
+    frame_t& frame = begin();
+    frame.garbage.push_back(std::move(free));
+    frame.garbage_bytes += bytes;
 }
 
-void after_use(std::function<void()> free) {
+void after_use(std::function<void()> free, VkDeviceSize bytes) {
     device_t& gpu = *device();
     // The graph's asked first, as what's held back for it can begin the frame as it's sent.
     const bool waits = graph_waits();
     if (waits || gpu.frames[gpu.frame].begun || !carried.empty() || submitting > 0) {
         // Something recorded and not yet submitted may use it: it goes with that.
-        after_frame(std::move(free));
+        after_frame(std::move(free), bytes);
         return;
     }
     // Only a frame in flight could use it: none, if the GPU's done with them all, and then it's
@@ -363,6 +376,7 @@ void after_use(std::function<void()> free) {
     // Or it goes with the last frame submitted, which is done after every one before it.
     const std::uint32_t last = (gpu.frame + frames_in_flight - 1) % frames_in_flight;
     gpu.frames[last].garbage.push_back(std::move(free));
+    gpu.frames[last].garbage_bytes += bytes;
 }
 
 void after_next_frame(std::function<void()> free) {
@@ -434,6 +448,29 @@ bool release_waiting() {
         }
     }
     return waiting_frees() < waited_for;
+}
+
+void release_heavy() {
+    const device_t* gpu = device();
+    if (gpu == nullptr) {
+        return;
+    }
+    // Only what's yet to be submitted: what's submitted goes as the frames after it begin.
+    const frame_t& frame = gpu->frames[gpu->frame];
+    VkDeviceSize waiting = frame.begun ? frame.garbage_bytes : 0;
+    for (const carried_t& carry : carried) {
+        waiting += carry.garbage_bytes;
+    }
+    if (waiting <= waiting_limit) {
+        return;
+    }
+    (void)release_waiting();
+    // What had no room as it went isn't the call's that's about to run.
+    no_room = false;
+}
+
+void limit_waiting(VkDeviceSize bytes) {
+    waiting_limit = bytes;
 }
 
 void say_no_room() {
@@ -665,6 +702,7 @@ void stop_frames() {
     carried.clear();
     gpu.frame = 0;
     allocation_limit = -1;
+    waiting_limit = most_waiting;
     counting = {};
     counted = { .gpu_milliseconds = -1.0F };
     gpu_time = -1.0F;

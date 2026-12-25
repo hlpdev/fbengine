@@ -56,6 +56,8 @@ struct frame_t {
     bool begun = false;
     /// What's freed once the GPU is done with the frame, and with every frame before it.
     std::vector<std::function<void()>> garbage;
+    /// How many bytes of memory that frees, near enough: textures' and what uploads go through.
+    VkDeviceSize garbage_bytes = 0;
     /// The frame's ring: host-visible memory for what's written every frame (gpu/buffer.hpp),
     /// where the CPU writes it, and how much of it the frame's given out.
     buffer_t ring;
@@ -172,13 +174,14 @@ VkCommandBuffer upload_commands();
 /// The frame being recorded, begun if it isn't.
 frame_t& recording_frame();
 
-/// Has `free` run once the GPU is done with the frame being recorded, and every frame before it.
-void after_frame(std::function<void()> free);
+/// Has `free` run once the GPU is done with the frame being recorded, and every frame before it;
+/// `bytes` is the memory it frees, which release_heavy goes by.
+void after_frame(std::function<void()> free, VkDeviceSize bytes = 0);
 /// Has `free` run once nothing on the GPU can use what it frees, which nothing uses from now on,
 /// as a texture's image once it's released: with the frame being recorded if anything's recorded
 /// that could, as after_frame has it; at once if nothing is and the GPU's done with every frame;
 /// or else with the last frame submitted, and no Flip is needed for any of them.
-void after_use(std::function<void()> free);
+void after_use(std::function<void()> free, VkDeviceSize bytes = 0);
 /// Has `free` run once the GPU is done with the next frame submitted, without beginning it: for
 /// what holds none of the device's memory and may be wanted again by then, as a shader's code and
 /// its pipelines are when the shader's made again.
@@ -191,6 +194,13 @@ std::size_t waiting_frees();
 /// it could, and so whether the call's worth trying again; never in a frame's submit, or with
 /// nothing waiting.
 bool release_waiting();
+/// Frees what waits, as release_waiting does, if what waits with the frame being recorded, which
+/// only its submit frees, is more than the most let wait: a program that uploads and frees and
+/// never flips would hold it all. A frame that flips with less is never cut short.
+void release_heavy();
+/// Lets `bytes` wait before release_heavy frees them, for the tests; most_waiting is what it lets.
+constexpr VkDeviceSize most_waiting = VkDeviceSize{ 128 } << 20U;
+void limit_waiting(VkDeviceSize bytes);
 /// Says an allocation's failed for want of room, which with_room asks after.
 void say_no_room();
 /// Begins a public call that can allocate; whether no other's begun, so it's the one to try
@@ -267,12 +277,16 @@ VkResult allocated(const Make& make) {
 /// An exported call that can allocate, `call`, which gives 0 or false having undone what it began:
 /// if it failed for want of room, what the frames submitted left is freed and it's run again from
 /// the top; and if that has no room either, what's recorded is submitted and waited for, what it
-/// left freed, and it's run a last time. Only in the exported functions, and only the outermost
-/// of them, as nothing's held across that one; nothing inside the engine does, and a frame's own
-/// draws never do.
+/// left freed, and it's run a last time. Before it, if too much waits to be freed with the frame
+/// being recorded, that's submitted and freed. Only in the exported functions, and only the
+/// outermost of them, as nothing's held across that one; nothing inside the engine does, and a
+/// frame's own draws never do.
 template <typename Call>
 auto with_room(const Call& call) {
     const bool outermost = enter_edge();
+    if (outermost) {
+        release_heavy();
+    }
     auto result = call();
     if (!result && outermost && made_room(false)) {
         result = call();

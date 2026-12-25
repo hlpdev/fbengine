@@ -179,7 +179,8 @@ buffer_t make_buffer(VkDeviceSize size, VkBufferUsageFlags usage) {
 void free_buffer(buffer_t& buffer) {
     if (buffer.buffer != VK_NULL_HANDLE && device() != nullptr) {
         after_use(
-            [made = buffer] { vmaDestroyBuffer(device()->allocator, made.buffer, made.memory); });
+            [made = buffer] { vmaDestroyBuffer(device()->allocator, made.buffer, made.memory); },
+            buffer.size);
     }
     buffer = {};
 }
@@ -222,9 +223,11 @@ bool write_buffer_regions(const buffer_t& buffer, std::span<const std::byte> byt
         }
         std::memcpy(mapped, bytes.data(), bytes.size());
         try {
-            after_frame([staging] {
-                vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
-            });
+            after_frame(
+                [staging] {
+                    vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
+                },
+                staging.size);
         } catch (...) {
             // Out of memory, before any command that names it.
             vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
@@ -339,7 +342,7 @@ slice_t frame_memory(VkDeviceSize size, VkDeviceSize alignment) {
                         vmaDestroyBuffer(device()->allocator, old.buffer, old.memory);
                     };
                     if (&each == &frame) {
-                        after_frame(std::move(free));
+                        after_frame(std::move(free), each.ring.size);
                     } else {
                         each.garbage.emplace_back(std::move(free));
                     }

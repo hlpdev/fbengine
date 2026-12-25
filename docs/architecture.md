@@ -192,6 +192,11 @@ good modern engine on its own. Every structural choice is checked against both.
   left, and run a last time (gpu::with_room), and a game that builds a level and leaves it over
   and over with no Flip between, a loader, a test, a server, runs out only of what's alive. What
   that forced submit can't make for want of room is dropped as a Flip's is, with fbe_error's why.
+  Nor does what waits grow to that: what's uploaded and what's freed with the frame being recorded
+  is counted in bytes, staging buffers too, and once it's past 128 MB the next such call submits
+  what's recorded, waits, and frees it before it begins (gpu::release_heavy). A frame that leaves
+  less by its Flip is submitted once, as it was. A texture freed keeps its slot till its frame's
+  done, so having no slot left is having no room.
   Nothing inside the engine runs itself again, a Flip's present least of all, and a frame's own
   draws fail that frame as they did, the buffers a draw makes among them: 2D quads with no room
   in the frame's memory as their batch goes to the graph are dropped, with fbe_error's why, never

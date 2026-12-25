@@ -1156,6 +1156,147 @@ TEST_CASE("a texture a held batch draws with outlives the batch's pass when room
     stop_gpu();
 }
 
+// Textures written and freed with no Flip, as a test that steps a map does: what waits to be freed
+// is counted, staging too, and past its most the frame's submitted for it, so it comes back.
+TEST_CASE("textures made and freed with no Flip hold no more than what may wait", "[gpu][frees]") {
+    start();
+    const std::vector<std::uint8_t> pixels(std::size_t{ 1024 } * 1024 * 4, 9);
+    const std::uint64_t before = fbe::gpu::allocations().bytes;
+    std::uint64_t most = 0;
+    for (int made = 0; made < 80; ++made) {
+        const std::uint64_t texture = fbe_texture_create(1024, 1024, FBE_TEXTURE_RGBA8, true);
+        REQUIRE(texture != 0);
+        require(fbe_texture_write(texture, 0, 0, 1024, 1024, pixels.data(), 4096));
+        CHECK(fbe_texture_release(texture));
+        most = std::max(most, fbe::gpu::allocations().bytes - before);
+        // Stopped here, not at the end, so one that keeps it all takes no more of the machine's.
+        REQUIRE(most < (std::uint64_t{ 192 } << 20U));
+    }
+    // And one written over and over, whose staging alone waits.
+    const std::uint64_t kept = fbe_texture_create(1024, 1024, FBE_TEXTURE_RGBA8, false);
+    REQUIRE(kept != 0);
+    for (int written = 0; written < 140; ++written) {
+        require(fbe_texture_write(kept, 0, 0, 1024, 1024, pixels.data(), 4096));
+        REQUIRE(fbe::gpu::allocations().bytes - before < (std::uint64_t{ 192 } << 20U));
+    }
+    CHECK(fbe_gpu_validation_errors() == 0);
+    stop_gpu();
+}
+
+// What's submitted early for what waits is only cut where a call begins, so it runs in the order
+// it was asked for: a texture drawn, then written again, then freed with its draws still waiting,
+// comes out as it does with nothing submitted till it's read.
+TEST_CASE("a frame submitted early for what waits to be freed draws as one that isn't",
+          "[gpu][frees]") {
+    const auto filled = [](std::uint8_t red_of, std::uint8_t green_of) {
+        std::vector<std::uint8_t> pixels(std::size_t{ 4 } * 4 * 4, 255);
+        for (std::size_t at = 0; at < pixels.size(); at += 4) {
+            pixels[at] = red_of;
+            pixels[at + 1] = green_of;
+            pixels[at + 2] = 0;
+        }
+        return pixels;
+    };
+    std::array<fbe::golden::frame_t, 2> drawn;
+    std::array<std::uint64_t, 2> submits{};
+    for (std::size_t run = 0; run < drawn.size(); ++run) {
+        start();
+        // Never early, then at every call that can make something.
+        fbe::gpu::limit_waiting(run == 0 ? fbe::gpu::most_waiting : 0);
+        const std::uint64_t made = target(64, 12);
+        const std::uint64_t other = target(4, 4);
+        const std::uint64_t before = fbe::gpu::frame_submits();
+        require(fbe_texture_clear(made, 0.0F, 0.0F, 0.0F, 1.0F));
+        const fbe_2d_pen_t ink = pen({ 255, 255, 255, 255 });
+        const fbe_2d_sprite_t whole{ .scale_x = 1.0F, .scale_y = 1.0F };
+        for (int at = 0; at < 6; ++at) {
+            const auto x = static_cast<float>(at * 10);
+            const std::uint64_t texture = fbe_texture_create(4, 4, FBE_TEXTURE_RGBA8, false);
+            REQUIRE(texture != 0);
+            const auto shade = static_cast<std::uint8_t>(40 * (at + 1));
+            require(fbe_texture_write(texture, 0, 0, 4, 4, filled(shade, 0).data(), 16));
+            require(fbe_2d_texture(made, &ink, texture, &whole, x, 1.0F));
+            // Its write runs after the draw before it, and before the one after.
+            require(fbe_texture_write(texture, 0, 0, 4, 4, filled(0, shade).data(), 16));
+            require(fbe_2d_texture(made, &ink, texture, &whole, x, 6.0F));
+            // Into another target and out of it again, between the two.
+            require(fbe_texture_copy(other, 0, 0, texture, 0, 0, 4, 4));
+            CHECK(fbe_texture_release(texture));
+            require(fbe_2d_texture(made, &ink, other, &whole, x + 5.0F, 1.0F));
+        }
+        submits[run] = fbe::gpu::frame_submits() - before;
+        drawn[run] = read(made);
+        CHECK(fbe_gpu_validation_errors() == 0);
+        stop_gpu();
+    }
+    CHECK(submits[0] == 0);
+    CHECK(submits[1] >= 6);
+    CHECK(pixels_of(drawn[0], { 0, 200, 0, 255 }).size() == 32);
+    CHECK(drawn[1].rgba == drawn[0].rgba);
+}
+
+// One the driver can't take leaves what waits waiting, with the uploads it's carried with, and
+// the call that began it goes on; the next that begins frees it all.
+TEST_CASE("a submit for what waits that fails loses no upload, and is tried again",
+          "[gpu][frees]") {
+    start();
+    const std::uint64_t kept = target(4, 4, FBE_TEXTURE_RGBA8_LINEAR);
+    std::vector<std::uint8_t> pixels(std::size_t{ 4 } * 4 * 4, 77);
+    require(fbe_texture_write(kept, 0, 0, 4, 4, pixels.data(), 16));
+    REQUIRE(fbe::gpu::waiting_frees() > 0);
+    fbe::gpu::limit_waiting(0);
+    fbe::gpu::inject(fbe::gpu::fault_t::SUBMIT);
+    const std::uint64_t first = fbe_texture_create(4, 4, FBE_TEXTURE_RGBA8, false);
+    CHECK(first != 0);
+    CHECK_FALSE(fbe::gpu::faulted(fbe::gpu::fault_t::SUBMIT));
+    CHECK(fbe::gpu::waiting_frees() > 0);
+    const std::uint64_t submits = fbe::gpu::frame_submits();
+    const std::uint64_t second = fbe_texture_create(4, 4, FBE_TEXTURE_RGBA8, false);
+    CHECK(second != 0);
+    CHECK(fbe::gpu::frame_submits() == submits + 1);
+    CHECK(fbe::gpu::waiting_frees() == 0);
+    CHECK(read(kept).rgba == pixels);
+    CHECK(fbe_gpu_validation_errors() == 0);
+    stop_gpu();
+}
+
+// A program that flips has each frame given to the queue once, as before, whatever it uploads and
+// frees, short of the most let wait.
+TEST_CASE("a program that flips has its frames submitted by its Flips alone", "[gpu][frees]") {
+    start();
+    const std::vector<std::uint8_t> pixels(std::size_t{ 1024 } * 1024 * 4, 9);
+    const std::uint64_t before = fbe::gpu::frame_submits();
+    for (int frame = 0; frame < 40; ++frame) {
+        const std::uint64_t texture = fbe_texture_create(1024, 1024, FBE_TEXTURE_RGBA8, true);
+        REQUIRE(texture != 0);
+        require(fbe_texture_write(texture, 0, 0, 1024, 1024, pixels.data(), 4096));
+        CHECK(fbe_texture_release(texture));
+        fbe_frame_flip(false);
+    }
+    CHECK(fbe::gpu::frame_submits() == before + 40);
+    CHECK(fbe_gpu_validation_errors() == 0);
+    stop_gpu();
+}
+
+// A freed texture has its place in the GPU's set until the frame that could draw it is done, so
+// small ones run out of places long before their memory's too much: that's room too.
+TEST_CASE("more textures than the GPU holds at once are made and freed with no Flip",
+          "[gpu][frees]") {
+    start();
+    // Something's recorded, so what's freed waits for its frame.
+    const std::uint64_t kept = fbe_texture_create(4, 4, FBE_TEXTURE_RGBA8, false);
+    const std::vector<std::uint8_t> pixels(std::size_t{ 4 } * 4 * 4, 9);
+    require(fbe_texture_write(kept, 0, 0, 4, 4, pixels.data(), 16));
+    for (std::uint32_t made = 0; made < fbe::gpu::texture_capacity() + 8; ++made) {
+        const std::uint64_t texture = fbe_texture_create(1, 1, FBE_TEXTURE_RGBA8, false);
+        INFO(made << ": " << fbe_error());
+        REQUIRE(texture != 0);
+        fbe_texture_release(texture);
+    }
+    CHECK(fbe_gpu_validation_errors() == 0);
+    stop_gpu();
+}
+
 // A Flip makes the screen again when its size has changed, between adding the present and the
 // frame's submit: with no room it isn't made, and nothing's submitted for room in the middle of
 // the present, so the frame's given to the queue once.

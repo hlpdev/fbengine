@@ -288,6 +288,8 @@ Public Final Class Texture Implements Asset
     End Method
 
     /// Lets go of the texture now; a material that draws with it keeps it. Using it after panics.
+    /// Its memory comes back once the GPU's done with what was drawn with it, by a Flip, or with no
+    /// Flip once 128 MB waits.
     /// One Assets gave is let go of once, and goes with the last of its loads' holds.
     @MainThread @PanicsAtCaller
     Public Method Free()

@@ -210,6 +210,8 @@ std::uint32_t take_slot() {
         return slot;
     }
     if (textures.size() >= fbe::gpu::texture_capacity()) {
+        // One that's freed has its slot until the frame that could draw it is done.
+        fbe::gpu::say_no_room();
         fbe::fail(std::format("the GPU holds {} textures at once", fbe::gpu::texture_capacity()));
         return UINT32_MAX;
     }
@@ -217,6 +219,19 @@ std::uint32_t take_slot() {
     generations.push_back(1);
     live.push_back(false);
     return static_cast<std::uint32_t>(textures.size() - 1);
+}
+
+/// How many bytes of the device's memory a texture's images hold.
+VkDeviceSize held_by(const texture_t& texture) {
+    VkDeviceSize held = 0;
+    for (VmaAllocation memory : { texture.memory, texture.msaa_memory, texture.depth_memory }) {
+        if (memory != VK_NULL_HANDLE) {
+            VmaAllocationInfo info{};
+            vmaGetAllocationInfo(fbe::gpu::device()->allocator, memory, &info);
+            held += info.size;
+        }
+    }
+    return held;
 }
 
 /// Destroys a texture's images now, which the GPU is done with.
@@ -436,9 +451,11 @@ staging_t make_staging(VkDeviceSize size) {
         return {};
     }
     staging.to = static_cast<std::uint8_t*>(mapped.pMappedData);
-    fbe::gpu::after_frame([buffer = staging.buffer, memory = staging.memory] {
-        vmaDestroyBuffer(fbe::gpu::device()->allocator, buffer, memory);
-    });
+    fbe::gpu::after_frame(
+        [buffer = staging.buffer, memory = staging.memory] {
+            vmaDestroyBuffer(fbe::gpu::device()->allocator, buffer, memory);
+        },
+        size);
     fbe::gpu::count_upload(size);
     return staging;
 }
@@ -1951,13 +1968,15 @@ FBE_API bool fbe_texture_release(uint64_t texture) {
     live[slot] = false;
     ++generations[slot];
     textures_made -= textures[slot].engine ? 0 : 1;
-    fbe::gpu::after_use([slot] {
-        fbe::gpu::write_texture(slot, textures[fbe::texture::white].view);
-        destroy(textures[slot]);
-        if (generations[slot] < (1U << 24U)) {
-            free_slots.push_back(slot);
-        }
-    });
+    fbe::gpu::after_use(
+        [slot] {
+            fbe::gpu::write_texture(slot, textures[fbe::texture::white].view);
+            destroy(textures[slot]);
+            if (generations[slot] < (1U << 24U)) {
+                free_slots.push_back(slot);
+            }
+        },
+        held_by(textures[slot]));
     return true;
 }
 
