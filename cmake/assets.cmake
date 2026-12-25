@@ -65,7 +65,7 @@ FetchContent_Declare(
 # simdjson: fastgltf would use an installed one, as Homebrew's on macOS, as a shared library a
 # player's machine hasn't got, so it's never looked for, and fastgltf builds the copy it downloads
 # into itself, whose headers it gives what links it, as the engine's glTF decoder reads extras
-# through it.
+# through it. fetch_simdjson.cmake downloads it first, trying more than the once fastgltf does.
 set(CMAKE_DISABLE_FIND_PACKAGE_simdjson TRUE)
 set(FASTGLTF_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
@@ -73,6 +73,7 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/spnda/fastgltf.git
   GIT_TAG v0.9.1
   GIT_SHALLOW TRUE
+  PATCH_COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/fetch_simdjson.cmake"
   SYSTEM
   EXCLUDE_FROM_ALL
 )
