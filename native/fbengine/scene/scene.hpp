@@ -644,9 +644,12 @@ std::size_t move_scratch_kept();
 std::size_t move_scratch_count();
 std::size_t moves_run_here();
 /// Whether a World's collide goes by what its last kept, as it does but for tests that compare;
-/// and how many moves the last worked out, and how many targets it built again.
+/// and how many moves the last worked out, how many targets it built again, how many triangles
+/// those moves gathered in all, and how many of them were found to begin in two surfaces.
 void set_collide_keeping(bool on);
 std::size_t moves_worked_out();
+std::size_t triangles_gathered();
+std::size_t moves_begun_in_two();
 std::size_t targets_built_again();
 /// The lights among some entities and under them in the tree's order, depth first, each parent
 /// before its children, by a stack of their own, so no tree is too deep.

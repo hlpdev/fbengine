@@ -7,9 +7,11 @@
 #include <array>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -236,6 +238,285 @@ TEST_CASE("a still crowd works out no moves at a collide, and one that moves onl
     fbe_world_collide(world);
     CHECK(fbe::scene::moves_worked_out() == 15);
     free_world(world);
+}
+
+namespace {
+
+/// A world of movers and a level they slide on, its moves run here, freed at its end.
+struct level_t {
+    level_t() {
+        fbe_world_set_collision(world, mover_group, level_group, FBE_RESPONSE_SLIDE);
+    }
+    level_t(const level_t&) = delete;
+    level_t& operator=(const level_t&) = delete;
+    level_t(level_t&&) = delete;
+    level_t& operator=(level_t&&) = delete;
+    ~level_t() {
+        free_world(world);
+    }
+
+    const path_t path{ fbe::scene::move_path_t::HERE };
+    const std::uint64_t world = fbe_world_create();
+
+    /// A flat piece `across` wide, `split` squares to a side, its middle at `x`, `y`, `z`, turned
+    /// `turn` about -Z, so a quarter turn faces it +X.
+    [[nodiscard]] std::uint64_t flat(int split, float x, float y, float z, float turn = 0.0F,
+                                     float across = 4.0F) const {
+        const std::uint64_t made = fbe_entity_create(world, 0, FBE_ENTITY_MESH);
+        const std::uint64_t plane = fbe_geometry_plane(split);
+        fbe_mesh_set_geometry(made, plane);
+        fbe_geometry_release(plane);
+        fbe_entity_set_collision_group(made, level_group);
+        fbe_entity_set_scale(made, across * 0.5F, 1.0F, across * 0.5F, FBE_SPACE_LOCAL);
+        fbe_entity_set_rotation(made, 0.0F, 0.0F, -std::sin(turn * 0.5F), std::cos(turn * 0.5F),
+                                FBE_SPACE_WORLD);
+        fbe_entity_set_position(made, x, y, z, FBE_SPACE_WORLD);
+        return made;
+    }
+
+    /// A block a meter to a side, its middle at `x`, `y`, `z`.
+    [[nodiscard]] std::uint64_t block(float x, float y, float z) const {
+        const std::uint64_t made = fbe_entity_create(world, 0, FBE_ENTITY_MESH);
+        const std::uint64_t cube = fbe_geometry_cube();
+        fbe_mesh_set_geometry(made, cube);
+        fbe_geometry_release(cube);
+        fbe_entity_set_collision_group(made, level_group);
+        fbe_entity_set_scale(made, 0.5F, 0.5F, 0.5F, FBE_SPACE_LOCAL);
+        fbe_entity_set_position(made, x, y, z, FBE_SPACE_WORLD);
+        return made;
+    }
+
+    [[nodiscard]] std::uint64_t body() const {
+        const std::uint64_t made = fbe_entity_create(world, 0, FBE_ENTITY_PIVOT);
+        fbe_entity_set_collision_group(made, mover_group);
+        fbe_entity_set_collision_radius(made, 0.3F, 0.3F);
+        return made;
+    }
+
+    /// Put at a place and collided there, as a script that holds someone does each tick.
+    void hold(std::uint64_t body, float x, float y, float z) const {
+        fbe_entity_set_position(body, x, y, z, FBE_SPACE_WORLD);
+        fbe_entity_reset_collisions(body);
+        fbe_world_collide(world);
+    }
+
+    /// Moved by `by` from a place, wherever it was: a collide with nothing to slide on takes that
+    /// for its start as it is.
+    void move(std::uint64_t body, fbe_vec3_t from, fbe_vec3_t by) const {
+        constexpr std::int32_t nothing_group = 3;
+        fbe_world_set_collision(world, mover_group, nothing_group, FBE_RESPONSE_SLIDE);
+        fbe_world_set_collision(world, mover_group, level_group, FBE_RESPONSE_NONE);
+        hold(body, from.x, from.y, from.z);
+        fbe_world_set_collision(world, mover_group, level_group, FBE_RESPONSE_SLIDE);
+        fbe_entity_translate(body, by.x, by.y, by.z, FBE_SPACE_WORLD);
+        fbe_world_collide(world);
+    }
+};
+
+fbe_vec3_t place_of(std::uint64_t entity) {
+    fbe_vec3_t at{};
+    fbe_entity_position(entity, FBE_SPACE_WORLD, &at);
+    return at;
+}
+
+constexpr float quarter = 1.5707963F;
+
+} // namespace
+
+// A body held in a floor and a wall is pushed out of both each tick, going by the push it had
+// before while nothing's changed that the push could have touched, further than its move alone.
+TEST_CASE("a body held in two surfaces is worked out once, till something its push nears changes",
+          "[scene]") {
+    const level_t level;
+    static_cast<void>(level.flat(1, 0.0F, 0.0F, 0.0F));
+    static_cast<void>(level.flat(1, 0.0F, 0.0F, 0.0F, quarter));
+    const std::uint64_t block = level.block(3.0F, 0.0F, 0.0F);
+    const std::uint64_t body = level.body();
+    const auto hold = [&] {
+        level.hold(body, 0.15F, 0.15F, 0.0F);
+        return fbe::scene::moves_worked_out();
+    };
+    CHECK(hold() == 1);
+    CHECK(fbe::scene::moves_begun_in_two() == 1);
+    const fbe_vec3_t free = place_of(body);
+    CHECK(free.x > 0.3F);
+    CHECK(free.y > 0.3F);
+    for (int tick = 0; tick < 4; ++tick) {
+        CHECK(hold() == 0);
+        CHECK(place_of(body).x == free.x);
+        CHECK(place_of(body).y == free.y);
+    }
+    // Further off than any push of it goes, then where it's pushed to: past what a body standing
+    // there gathers, 0.302 from its middle, but not past what it's pushed through.
+    fbe_entity_set_position(block, 2.5F, 0.0F, 0.0F, FBE_SPACE_WORLD);
+    CHECK(hold() == 0);
+    fbe_entity_set_position(block, 1.03F, 0.0F, 0.0F, FBE_SPACE_WORLD);
+    CHECK(hold() == 1);
+    const fbe_vec3_t squeezed = place_of(body);
+    CHECK(squeezed.x < free.x - 0.01F);
+    CHECK(hold() == 0);
+    CHECK(place_of(body).x == squeezed.x);
+    // And gone again.
+    fbe_entity_free(block);
+    CHECK(hold() == 1);
+    CHECK(place_of(body).x == free.x);
+}
+
+// Held in corners at random depths, as things drift about them: each is where it would be had
+// every move been worked out.
+TEST_CASE("bodies held in two surfaces are kept where they'd be worked out to be", "[scene]") {
+    const auto run = [](bool keeping) {
+        fbe::scene::set_collide_keeping(keeping);
+        const level_t level;
+        fbe_world_set_collision(level.world, mover_group, mover_group, FBE_RESPONSE_SLIDE);
+        std::minstd_rand random(3); // NOLINT(bugprone-random-generator-seed)
+        const auto between = [&random](float low, float high) {
+            return low + ((high - low) * static_cast<float>(random() % 10000) / 10000.0F);
+        };
+        static_cast<void>(level.flat(40, 0.0F, 0.0F, 0.0F));
+        static_cast<void>(level.flat(40, 0.0F, 0.0F, 0.0F, quarter));
+        std::vector<std::uint64_t> bodies;
+        std::vector<fbe_vec3_t> held;
+        std::vector<std::uint64_t> blocks;
+        for (int i = 0; i < 24; ++i) {
+            bodies.push_back(level.body());
+            fbe_entity_set_step_height(bodies.back(), i % 2 == 0 ? 0.0F : 0.3F);
+            held.push_back({
+                .x = between(0.02F, 0.31F),
+                .y = between(0.02F, 0.31F),
+                .z = (static_cast<float>(i) * 0.15F) - 1.8F,
+            });
+            blocks.push_back(
+                level.block(between(0.7F, 1.6F), between(-0.6F, 1.6F), between(-1.9F, 1.9F)));
+        }
+        std::vector<std::uint32_t> bits;
+        std::size_t worked = 0;
+        for (int tick = 0; tick < 120; ++tick) {
+            for (std::size_t i = 0; i < bodies.size(); ++i) {
+                fbe_entity_set_position(bodies[i], held[i].x, held[i].y, held[i].z,
+                                        FBE_SPACE_WORLD);
+                fbe_entity_reset_collisions(bodies[i]);
+            }
+            if (tick % 4 == 0) {
+                fbe_entity_translate(blocks[static_cast<std::size_t>(tick / 4) % blocks.size()],
+                                     between(-0.2F, 0.2F), between(-0.2F, 0.2F),
+                                     between(-0.2F, 0.2F), FBE_SPACE_WORLD);
+            }
+            fbe_world_collide(level.world);
+            worked += fbe::scene::moves_worked_out();
+            for (const std::uint64_t body : bodies) {
+                const fbe_vec3_t at = place_of(body);
+                bits.push_back(std::bit_cast<std::uint32_t>(at.x));
+                bits.push_back(std::bit_cast<std::uint32_t>(at.y));
+                bits.push_back(std::bit_cast<std::uint32_t>(at.z));
+            }
+        }
+        fbe::scene::set_collide_keeping(true);
+        return std::pair(bits, worked);
+    };
+    const auto kept = run(true);
+    const auto worked = run(false);
+    CHECK(kept.first == worked.first);
+    // Not for want of keeping any.
+    CHECK(kept.second < worked.second / 2);
+}
+
+// One flat floor's triangles are one surface, however small they are; what's in the floor and a
+// wall, or in a corner of three, is in more than one, however small theirs are.
+TEST_CASE("a flat floor is one surface however it's split, and a floor and a wall are two",
+          "[scene]") {
+    // How many squares to a side, and how wide: a centimeter to a square at the finest.
+    constexpr std::array<std::pair<int, float>, 5> floors{
+        { { 1, 4.0F }, { 7, 4.0F }, { 40, 4.0F }, { 100, 4.0F }, { 100, 1.0F } },
+    };
+    for (const auto& [split, across] : floors) {
+        for (const float far : { 0.0F, 100.0F }) {
+            for (const float tilt : { 0.0F, 0.1F }) {
+                CAPTURE(split, across, far, tilt);
+                const level_t level;
+                const std::uint64_t body = level.body();
+                // How many of the body's moves were found to begin in two: put so far along the
+                // floor and up from it and going down, or standing.
+                const auto begun = [&](float along, float up, float z, float down) {
+                    const float up_x = std::sin(tilt);
+                    const float up_y = std::cos(tilt);
+                    level.move(body,
+                               {
+                                   .x = far + (along * up_y) + (up * up_x),
+                                   .y = (up * up_y) - (along * up_x),
+                                   .z = far + z,
+                               },
+                               { .x = -down * up_x, .y = -down * up_y, .z = 0.0F });
+                    CHECK(fbe::scene::moves_worked_out() == 1);
+                    return fbe::scene::moves_begun_in_two();
+                };
+                static_cast<void>(level.flat(split, far, 0.0F, far, tilt, across));
+                for (int i = 0; i < 12; ++i) {
+                    const auto step = static_cast<float>(i);
+                    CAPTURE(i);
+                    const float in = 0.295F - (step * 0.01F);
+                    CHECK(begun(0.31F + (step * 0.0137F), in, step * 0.0091F, 0.0F) == 0);
+                    // Its middle past the floor's edge, over nothing.
+                    CHECK(begun((across * 0.5F) + (step * 0.005F), in, step * 0.0091F, 0.01F) == 0);
+                }
+                const std::uint64_t wall =
+                    level.flat(split, far, 0.0F, far, tilt + quarter, across);
+                CHECK(begun(0.295F, 0.295F, 0.013F, 0.0F) == 1);
+                CHECK(begun(0.2F, 0.25F, 0.3F, 0.0F) == 1);
+                // In a third, facing up its Z, with both, and then with the floor.
+                const std::uint64_t third = level.flat(split, far, 0.0F, far, tilt, across);
+                fbe_entity_turn(third, std::sin(quarter * 0.5F), 0.0F, 0.0F,
+                                std::cos(quarter * 0.5F), FBE_SPACE_LOCAL);
+                CHECK(begun(0.295F, 0.295F, 0.295F, 0.0F) == 1);
+                fbe_entity_free(wall);
+                CHECK(begun(0.41F, 0.295F, 0.295F, 0.0F) == 1);
+                fbe_entity_free(third);
+                CHECK(begun(0.41F, 0.295F, 0.295F, 0.0F) == 0);
+            }
+        }
+    }
+}
+
+// The body sinks between two slabs of one height, held by the edge of each: those are two, though
+// they're in one plane, as nothing of the one reaches the other.
+TEST_CASE("two slabs with a gap between are two surfaces to what's in the gap", "[scene]") {
+    for (const int split : { 1, 40 }) {
+        const level_t level;
+        static_cast<void>(level.flat(split, -2.2F, 0.0F, 0.0F));
+        static_cast<void>(level.flat(split, 2.2F, 0.0F, 0.0F));
+        const std::uint64_t body = level.body();
+        CAPTURE(split);
+        // Going down, as standing it's in the face of neither.
+        level.move(body, { .x = 0.0F, .y = 0.2F, .z = 0.013F },
+                   { .x = 0.0F, .y = -0.02F, .z = 0.0F });
+        CHECK(fbe::scene::moves_begun_in_two() == 1);
+        // Over the one, it's only in that.
+        level.hold(body, 0.5F, 0.25F, 0.013F);
+        CHECK(fbe::scene::moves_begun_in_two() == 0);
+    }
+}
+
+// What a move gathers is most of what it costs on a floor of small triangles: a body a little in
+// that alone gathers what one resting on it does, and one a little in a wall too not much more.
+TEST_CASE("a body a little in a floor of small triangles gathers about what one resting on it does",
+          "[scene]") {
+    const level_t level;
+    static_cast<void>(level.flat(100, 0.0F, 0.0F, 0.0F));
+    static_cast<void>(level.flat(1, 0.0F, 0.0F, 0.0F, quarter));
+    const std::uint64_t body = level.body();
+    const auto gathered = [&](float x, float y, float going) {
+        level.move(body, { .x = x, .y = y, .z = 0.0F },
+                   { .x = going, .y = going * -0.3F, .z = going });
+        CHECK(fbe::scene::moves_worked_out() == 1);
+        return fbe::scene::triangles_gathered();
+    };
+    const std::size_t resting = gathered(0.5F, 0.301F, 0.0F);
+    CHECK(gathered(0.5F, 0.295F, 0.0F) == resting);
+    CHECK(gathered(0.295F, 0.295F, 0.0F) <= (resting * 5) / 2);
+    // And walking, which is worked out every tick.
+    const std::size_t walking = gathered(0.5F, 0.301F, 0.03F);
+    CHECK(gathered(0.5F, 0.295F, 0.03F) == walking);
+    CHECK(gathered(0.295F, 0.295F, 0.03F) <= (walking * 5) / 2);
 }
 
 TEST_CASE("a long sweep leaves no more than a cap in a thread's scratch", "[scene]") {

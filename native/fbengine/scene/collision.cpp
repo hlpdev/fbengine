@@ -83,8 +83,13 @@ struct result_t {
     vec3_t end;
     std::vector<contact_t> contacts;
     std::vector<std::uint32_t> touched;
-    /// Whether it began in two surfaces, and so could have touched what's past its window.
+    /// The box it gathered what's in: past it, nothing it came of.
+    vec3_t low;
+    vec3_t high;
+    /// Whether it began in two surfaces at once, and how many triangles it gathered, each time it
+    /// did.
     bool began_in_two = false;
+    std::size_t gathered = 0;
 };
 
 bool same(vec3_t a, vec3_t b) {
@@ -160,6 +165,8 @@ kept_t& kept() {
 bool keeping_moves = true;
 std::size_t moves_worked = 0;
 std::size_t targets_built = 0;
+std::size_t gathered_by_moves = 0;
+std::size_t begun_in_two = 0;
 
 std::uint32_t pair_of(std::int32_t source, std::int32_t target) {
     return (static_cast<std::uint32_t>(source) << 16U) | static_cast<std::uint32_t>(target);
@@ -196,9 +203,14 @@ struct nearby_t {
     std::vector<std::uint32_t> indices;
     std::vector<std::array<vec3_t, 3>> under;
     std::vector<std::uint32_t> stack;
+    /// The box they're what's in, in the world.
+    vec3_t low;
+    vec3_t high;
     /// Whether the move began in two surfaces at once, once that's been looked at.
     bool looked = false;
     bool in_two = false;
+    /// How many triangles the move's gathered, each time it did.
+    std::size_t gathered = 0;
 };
 
 /// The most of anything a thread's scratch keeps past a move, so one long sweep over a big terrain
@@ -305,14 +317,13 @@ void window_of(const mover_t& mover, float reach, vec3_t& low, vec3_t& high) {
     high = greatest(mover.from, mover.to) + vec3_t(reach, reach, reach) + lift;
 }
 
-/// Everything a mover could touch within `reach` of its start, in `nearby`, what it had cleared.
-void gather(const snapshot_t& snapshot, const mover_t& mover, float reach, nearby_t& nearby) {
+/// Everything a mover could touch in `nearby`'s box, in `nearby`, what it had cleared.
+void gather(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby) {
     nearby.triangles.clear();
     nearby.ellipsoids.clear();
     const float squash = mover.horizontal / mover.vertical;
-    vec3_t low;
-    vec3_t high;
-    window_of(mover, reach, low, high);
+    const vec3_t low = nearby.low;
+    const vec3_t high = nearby.high;
     for (std::uint32_t t = 0; t < snapshot.targets.size(); ++t) {
         const target_t& target = snapshot.targets[t];
         // Out of reach first, which most are: it's cheaper than finding the pair's response.
@@ -414,6 +425,39 @@ vec3_t into_sphere(const mover_t& mover, vec3_t p) {
     return { p.x, p.y * (mover.horizontal / mover.vertical), p.z };
 }
 
+/// Before a sweep from `at` along `v` in sphere space, gathers again if it could touch what's past
+/// what's gathered, as only a move that began in two surfaces can, its pushes taking it further
+/// than its move. Only as far as the sweep needs and as much again, as a floor of small triangles
+/// has many more in a wide box, and a little every way, as a push out of the next is as likely
+/// another way. What was gathered is gone after it, so nothing may point there.
+void cover(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby, vec3_t at,
+           vec3_t v) {
+    if (!nearby.in_two) {
+        return;
+    }
+    // More than rounding's off by, though there's no skin.
+    constexpr float slack = 1e-4F;
+    const float stretch = mover.vertical / mover.horizontal;
+    const vec3_t to = at + v;
+    const float past = mover.horizontal + snapshot.world->collision_skin + slack;
+    const vec3_t reach(past, past * stretch, past);
+    const vec3_t from_world(at.x, at.y * stretch, at.z);
+    const vec3_t to_world(to.x, to.y * stretch, to.z);
+    const vec3_t under = greatest(nearby.low - (least(from_world, to_world) - reach), vec3_t());
+    const vec3_t over = greatest((greatest(from_world, to_world) + reach) - nearby.high, vec3_t());
+    if (same(under, vec3_t()) && same(over, vec3_t())) {
+        return;
+    }
+    const vec3_t most = greatest(under, over);
+    const float little = std::fmin(2.0F * std::fmax(most.x, std::fmax(most.y, most.z)),
+                                   std::fmin(mover.horizontal, mover.vertical) * 0.1F);
+    const vec3_t every_way(little, little, little);
+    nearby.low = nearby.low - greatest(under * 2.0F, every_way);
+    nearby.high = nearby.high + greatest(over * 2.0F, every_way);
+    gather(snapshot, mover, nearby);
+    nearby.gathered += nearby.triangles.size();
+}
+
 /// Whether a touch, by its normal in sphere space, is on ground the mover climbs: back in the
 /// world, within its max slope of up.
 bool on_ground(const mover_t& mover, vec3_t normal) {
@@ -454,23 +498,90 @@ vec3_t nearest_on(const triangle_t& triangle, vec3_t p) {
     return nearest;
 }
 
+/// What a mover's in, and where it's nearest: a triangle, or an ellipsoid with none.
+struct touch_t {
+    vec3_t point;
+    vec3_t normal;
+    float distance = 0.0F;
+    const triangle_t* triangle = nullptr;
+};
+
+/// How far apart touches are to be two places, and how far off a plane what's on it can be.
+constexpr float one_place = 1e-4F;
+
+/// Whether two touches are of triangles in one plane, by where they're touched.
+bool one_plane(const touch_t& a, const touch_t& b) {
+    constexpr float level = 1.0F - 1e-5F;
+    return a.triangle != nullptr && b.triangle != nullptr &&
+           dot(a.triangle->normal, b.triangle->normal) > level &&
+           std::fabs(dot(b.point - a.point, a.triangle->normal)) < one_place;
+}
+
+/// Drops the touches of a flat piece's triangles at their sides, where the piece goes on nearer the
+/// mover in another: the piece is touched there. That one's nearer by its length at most, so from
+/// each only those that little nearer are looked at, not all of them.
+void drop_sides(std::vector<touch_t>& touches) {
+    std::ranges::stable_sort(touches, {}, &touch_t::distance);
+    float longest = 0.0F;
+    for (const touch_t& touch : touches) {
+        const auto& c = touch.triangle->corners;
+        longest =
+            std::max({ longest, length(c[1] - c[0]), length(c[2] - c[1]), length(c[0] - c[2]) });
+    }
+    std::vector<touch_t> kept;
+    for (std::size_t i = 0; i < touches.size(); ++i) {
+        const touch_t& touch = touches[i];
+        const float least_near = touch.distance - longest - one_place;
+        bool goes_on = false;
+        for (std::size_t k = i; k > 0 && !goes_on && touches[k - 1].distance >= least_near; --k) {
+            const touch_t& nearer = touches[k - 1];
+            goes_on = nearer.distance < touch.distance && one_plane(nearer, touch) &&
+                      length(nearest_on(*nearer.triangle, touch.point) - touch.point) < one_place;
+        }
+        if (!goes_on) {
+            kept.push_back(touch);
+        }
+    }
+    touches = std::move(kept);
+}
+
 /// Whether a mover at `at` is in two surfaces at once, by more than rounding. A face and the next
-/// one round an edge are one: the nearest point of the second is on the first's plane.
+/// one round an edge are one: the nearest point of the second is on the first's plane. So is a
+/// flat piece, however many triangles it's of.
 bool in_two(const nearby_t& nearby, vec3_t at, float r) {
-    struct touch_t {
-        vec3_t point;
-        vec3_t normal;
-    };
     std::vector<touch_t> touches;
+    // Those right under the mover's middle, one for each plane.
+    std::vector<touch_t> under;
     for (const triangle_t& triangle : nearby.triangles) {
         if (dot(triangle.normal, at - triangle.corners[0]) < 0.0F) {
             continue;
         }
         const vec3_t point = nearest_on(triangle, at);
-        if (length(at - point) < r - tiny) {
-            touches.push_back({ .point = point, .normal = normalize(at - point) });
+        const float distance = length(at - point);
+        if (distance >= r - tiny) {
+            continue;
+        }
+        const touch_t touch{
+            .point = point,
+            .normal = normalize(at - point),
+            .distance = distance,
+            .triangle = &triangle,
+        };
+        touches.push_back(touch);
+        const vec3_t foot = at - triangle.normal * dot(triangle.normal, at - triangle.corners[0]);
+        if (length(point - foot) < one_place &&
+            std::ranges::none_of(
+                under, [&touch](const touch_t& other) { return one_plane(other, touch); })) {
+            under.push_back(touch);
         }
     }
+    // The rest of a plane it's right over is that one, touched further off.
+    std::erase_if(touches, [&under](const touch_t& touch) {
+        return std::ranges::any_of(under, [&touch](const touch_t& other) {
+            return other.triangle != touch.triangle && one_plane(other, touch);
+        });
+    });
+    drop_sides(touches);
     for (const ellipsoid_t& ellipsoid : nearby.ellipsoids) {
         const vec3_t inverse(1.0F / ellipsoid.radii.x, 1.0F / ellipsoid.radii.y,
                              1.0F / ellipsoid.radii.z);
@@ -478,15 +589,14 @@ bool in_two(const nearby_t& nearby, vec3_t at, float r) {
         const float across = length(offset * inverse);
         if (across < 1.0F && (1.0F - across) * length(offset) > tiny) {
             const vec3_t normal = normalize(offset * inverse * inverse);
-            touches.push_back({ .point = at - normal * r, .normal = normal });
+            touches.push_back({ .point = at - normal * r, .normal = normal, .distance = r });
         }
     }
-    constexpr float apart = 1e-4F;
     for (std::size_t i = 0; i < touches.size(); ++i) {
         for (std::size_t k = i + 1; k < touches.size(); ++k) {
             const vec3_t between = touches[k].point - touches[i].point;
-            if (dot(between, touches[i].normal) > apart &&
-                dot(between, touches[k].normal) < -apart) {
+            if (dot(between, touches[i].normal) > one_place &&
+                dot(between, touches[k].normal) < -one_place) {
                 return true;
             }
         }
@@ -539,7 +649,9 @@ vec3_t halfway(vec3_t at, vec3_t direction, float most, float behind, const hit_
 
 /// Where a squeezed mover in more than two goes from `at` toward `to`, its middle through no face:
 /// only halfway to the first there is.
-vec3_t short_of(const nearby_t& nearby, vec3_t at, vec3_t to) {
+vec3_t short_of(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby, vec3_t at,
+                vec3_t to) {
+    cover(snapshot, mover, nearby, at, to - at);
     hit_t hit;
     bool found = false;
     for (const triangle_t& triangle : nearby.triangles) {
@@ -550,9 +662,10 @@ vec3_t short_of(const nearby_t& nearby, vec3_t at, vec3_t to) {
 
 /// As pushed_out, for a mover that began its move in two surfaces at once: one doesn't stop its
 /// push out of the other. The push goes along what's in its way, as far as takes it out, and no
-/// further than `most`, past which nothing was gathered.
-vec3_t freed(const nearby_t& nearby, vec3_t at, vec3_t wanted, vec3_t touched, float r,
-             float most) {
+/// further than `most`.
+vec3_t freed(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby, vec3_t at,
+             vec3_t wanted, vec3_t touched, float most) {
+    const float r = mover.horizontal;
     // Along others, a push goes at most this much of its way out of what it touched.
     constexpr float least_out = 0.5F;
     float left = length(wanted - at);
@@ -563,13 +676,15 @@ vec3_t freed(const nearby_t& nearby, vec3_t at, vec3_t wanted, vec3_t touched, f
     for (int turned = 0; turned < 3; ++turned) {
         const float far = std::fmin(left / outward, most);
         const vec3_t going = direction * far;
+        cover(snapshot, mover, nearby, at, going);
         hit_t blocking;
         if (!first_touch_past(nearby, at, going, r, blocking)) {
             return at + going;
         }
         if (dot(blocking.normal, direction) <= squeezed) {
             const float behind = std::fmax(dot(at - touched, out), 0.0F) / outward;
-            return short_of(nearby, at, halfway(at, direction, far, behind, blocking));
+            return short_of(snapshot, mover, nearby, at,
+                            halfway(at, direction, far, behind, blocking));
         }
         at = at + going * blocking.time;
         most -= far * blocking.time;
@@ -590,18 +705,12 @@ vec3_t freed(const nearby_t& nearby, vec3_t at, vec3_t wanted, vec3_t touched, f
     return at;
 }
 
-/// Whether a move began in two surfaces at once, looked at once, when a push first needs it; if
-/// so, what's near is gathered again as far as its pushes can take it, which is further than its
-/// move alone.
-bool began_in_two(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby) {
+/// Whether a move began in two surfaces at once, looked at once, when a push first needs it, so
+/// it's by what the move alone gathered.
+bool began_in_two(const mover_t& mover, nearby_t& nearby) {
     if (!nearby.looked) {
         nearby.looked = true;
         nearby.in_two = in_two(nearby, into_sphere(mover, mover.from), mover.horizontal);
-        if (nearby.in_two) {
-            const float further = (2.0F * std::fmax(mover.horizontal, mover.vertical)) +
-                                  length(mover.to - mover.from);
-            gather(snapshot, mover, reach_of(snapshot, mover) + further, nearby);
-        }
     }
     return nearby.in_two;
 }
@@ -619,15 +728,15 @@ vec3_t pushed_out(const snapshot_t& snapshot, const mover_t& mover, nearby_t& ne
     if (size <= 0.0F) {
         return wanted;
     }
+    cover(snapshot, mover, nearby, at, push);
     hit_t blocking;
     const bool blocked = first_touch(nearby, at, push, r, blocking);
     // A push out of little more than the skin can't go past what its move gathered.
-    if ((blocked || size > 3.0F * snapshot.world->collision_skin) &&
-        began_in_two(snapshot, mover, nearby)) {
+    if ((blocked || size > 3.0F * snapshot.world->collision_skin) && began_in_two(mover, nearby)) {
         const vec3_t started = into_sphere(mover, mover.from);
         const float moved = length(into_sphere(mover, mover.to) - started);
         const float most = std::fmax((2.0F * r) + moved - length(at - started), 0.0F);
-        return freed(nearby, at, wanted, touched, r, most);
+        return freed(snapshot, mover, nearby, at, wanted, touched, most);
     }
     if (!blocked) {
         return wanted;
@@ -643,8 +752,10 @@ vec3_t pushed_out(const snapshot_t& snapshot, const mover_t& mover, nearby_t& ne
 /// plane it still touches at once, a few rounds of moving out of each in turn, if that leaves it
 /// less in them than it is, and swept there as a push is; but back at `from` if it's still further
 /// in them than it was there. Out of what's steeper than ground, no higher than `ceiling`.
-vec3_t settle(const mover_t& mover, const nearby_t& nearby, vec3_t from, vec3_t base,
-              const std::vector<hit_t>& hits, float r, float skin, float ceiling) {
+vec3_t settle(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby, vec3_t from,
+              vec3_t base, const std::vector<hit_t>& hits, float ceiling) {
+    const float r = mover.horizontal;
+    const float skin = snapshot.world->collision_skin;
     // Only what it's still at: a plane it slid off, over an edge, isn't one to push out of.
     std::vector<hit_t> touched;
     for (const hit_t& hit : hits) {
@@ -678,12 +789,45 @@ vec3_t settle(const mover_t& mover, const nearby_t& nearby, vec3_t from, vec3_t 
     if (deepest(settled) < deepest(base)) {
         hit_t blocking;
         const vec3_t push = settled - base;
+        cover(snapshot, mover, nearby, base, push);
         ended =
             first_touch(nearby, base, push, r, blocking) ? base + push * blocking.time : settled;
     }
     // Further in than it started, as along a crease into a wedge that narrows ahead, with no way
     // out: it doesn't go.
     return deepest(ended) > deepest(from) + tiny ? from : ended;
+}
+
+/// A sweep of a slide, from a place along a way.
+struct swept_t {
+    vec3_t from;
+    vec3_t along;
+};
+
+/// Whether a move that began in two surfaces went away from a face's plane within its radius in
+/// any of its sweeps, by every face within two radii and its move of what it gathered at first:
+/// further than its sweeps needed gathered, as a far wall's plane counts as a near one's does.
+bool left_a_plane(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby,
+                  const std::vector<swept_t>& sweeps) {
+    if (sweeps.empty()) {
+        return false;
+    }
+    const float further =
+        (2.0F * std::fmax(mover.horizontal, mover.vertical)) + length(mover.to - mover.from);
+    vec3_t low;
+    vec3_t high;
+    window_of(mover, reach_of(snapshot, mover) + further, low, high);
+    nearby.low = least(nearby.low, low);
+    nearby.high = greatest(nearby.high, high);
+    gather(snapshot, mover, nearby);
+    nearby.gathered += nearby.triangles.size();
+    return std::ranges::any_of(nearby.triangles, [&](const triangle_t& triangle) {
+        return std::ranges::any_of(sweeps, [&](const swept_t& sweep) {
+            const float distance = dot(triangle.normal, sweep.from - triangle.corners[0]);
+            return distance >= 0.0F && distance < mover.horizontal &&
+                   dot(triangle.normal, sweep.along) >= tiny;
+        });
+    });
 }
 
 /// A move from `base` along `v` in sphere space, touching and sliding as the rules say, at most
@@ -701,10 +845,16 @@ vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby,
     // Whether it didn't move, or went away from a face it was in, as one something closed on is.
     const bool still = dot(v, v) < tiny * tiny;
     bool left_a_face = false;
+    // Its sweeps once it's known to have begun in two, which left_a_plane goes by.
+    std::vector<swept_t> sweeps;
     std::int32_t i = 0;
     for (; i < snapshot.world->collision_iterations; ++i) {
         if (dot(v, v) < tiny * tiny) {
             break;
+        }
+        cover(snapshot, mover, nearby, base, v);
+        if (nearby.in_two) {
+            sweeps.push_back({ .from = base, .along = v });
         }
         hit_t hit;
         bool found = false;
@@ -783,15 +933,16 @@ vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby,
     if (i == snapshot.world->collision_iterations && hits.size() > first) {
         const std::vector<hit_t> touched(hits.begin() + static_cast<std::ptrdiff_t>(first),
                                          hits.end());
-        base = settle(mover, nearby, from, base, touched, r, skin, ceiling);
+        base = settle(snapshot, mover, nearby, from, base, touched, ceiling);
     }
     // Still in a face it moved away from, as when something closed on it from behind as it went
     // the other way: pushed out of the deepest, as from a touch at its start, and, if it started in
     // two at once, of what's deepest then, a few times. Only a mover that didn't move, or left a
     // face it was in, can be.
     constexpr int most_pushes = 4;
-    for (int push = 0; (still || left_a_face) && push < most_pushes; ++push) {
-        // Its normal, not the triangle: seeing whether it began in two can gather them all again.
+    for (int push = 0; (still || left_a_face || !sweeps.empty()) && push < most_pushes; ++push) {
+        // Its normal, not the triangle: a push can gather them all again.
+        cover(snapshot, mover, nearby, base, vec3_t());
         bool found = false;
         vec3_t facing;
         vec3_t foot;
@@ -806,8 +957,14 @@ vec3_t slide(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby,
                 least = distance;
             }
         }
-        if (!found || (push > 0 && !began_in_two(snapshot, mover, nearby))) {
+        if (!found || (push > 0 && !began_in_two(mover, nearby))) {
             break;
+        }
+        if (!still && !left_a_face) {
+            left_a_face = left_a_plane(snapshot, mover, nearby, sweeps);
+            if (!left_a_face) {
+                break;
+            }
         }
         vec3_t wanted = foot + facing * (r + skin);
         if (!on_ground(mover, facing)) {
@@ -827,7 +984,9 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
     const float squash = mover.horizontal / mover.vertical;
     const auto into = [squash](vec3_t p) { return vec3_t(p.x, p.y * squash, p.z); };
     const auto out = [squash](vec3_t p) { return vec3_t(p.x, p.y / squash, p.z); };
-    gather(snapshot, mover, reach_of(snapshot, mover), nearby);
+    window_of(mover, reach_of(snapshot, mover), nearby.low, nearby.high);
+    gather(snapshot, mover, nearby);
+    nearby.gathered = nearby.triangles.size();
     nearby.looked = false;
     nearby.in_two = false;
     const vec3_t start = into(mover.from);
@@ -870,11 +1029,15 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
     if (std::ranges::none_of(hits,
                              [&mover](const hit_t& hit) { return on_ground(mover, hit.normal); })) {
         const float r = mover.horizontal;
+        const float within = (2.0F * snapshot.world->collision_skin) + tiny;
+        // As far down as the steepest ground is that near it.
+        const float level = std::sqrt(std::fmax(1.0F - (mover.ground * mover.ground), 0.0F));
+        const float up = mover.ground / squash;
+        const float down = up > 0.0F ? within * std::sqrt((level * level) + (up * up)) / up : r;
+        cover(snapshot, mover, nearby, end, { 0.0F, -std::fmin(down, r), 0.0F });
         hit_t under;
         if (first_touch(nearby, end, { 0.0F, -r, 0.0F }, r, under) &&
-            on_ground(mover, under.normal) &&
-            dot(end - under.point, under.normal) <=
-                r + (2.0F * snapshot.world->collision_skin) + tiny) {
+            on_ground(mover, under.normal) && dot(end - under.point, under.normal) <= r + within) {
             under.time = 1.0F;
             hits.push_back(under);
         }
@@ -887,7 +1050,10 @@ result_t move(const snapshot_t& snapshot, const mover_t& mover, nearby_t& nearby
     keep_some(nearby.stack);
     result_t result;
     result.end = out(end);
+    result.low = nearby.low;
+    result.high = nearby.high;
     result.began_in_two = nearby.in_two;
+    result.gathered = nearby.gathered;
     for (const hit_t& hit : hits) {
         const target_t& target = snapshot.targets[hit.target];
         contact_t contact;
@@ -978,7 +1144,7 @@ void build_target(std::uint32_t entity, std::int32_t shape, std::uint32_t geomet
 /// rules say, against a snapshot of its targets. What a collide works out is kept for the next:
 /// each target, built again only when what it's built from changed, and each move, which a mover
 /// that moves as it did then, as one standing still does, goes by again when no target whose box
-/// meets what it gathers changed, came, or went, so a still crowd costs little.
+/// meets what it gathered changed, came, or went, so a still crowd costs little.
 void collide(std::uint32_t world_slot) {
     scene_t& s = scene();
     entities_t& entities = s.entities;
@@ -1147,15 +1313,11 @@ void collide(std::uint32_t world_slot) {
         const mover_t& mover = movers[i];
         kept_move_t& last = keep.moves[mover.entity];
         const std::uint64_t made = entities.made[mover.entity];
-        bool again = as_last && last.world == handle && last.call + 1 == call &&
-                     last.made == made && moves_as(mover, last.mover) && !last.result.began_in_two;
-        if (again) {
-            vec3_t low;
-            vec3_t high;
-            window_of(mover, reach_of(snapshot, mover), low, high);
-            again = std::ranges::none_of(
-                changed, [&](const auto& box) { return meet(box.first, box.second, low, high); });
-        }
+        const bool again =
+            as_last && last.world == handle && last.call + 1 == call && last.made == made &&
+            moves_as(mover, last.mover) && std::ranges::none_of(changed, [&last](const auto& box) {
+                return meet(box.first, box.second, last.result.low, last.result.high);
+            });
         last.world = handle;
         last.call = call;
         last.made = made;
@@ -1169,6 +1331,13 @@ void collide(std::uint32_t world_slot) {
         const mover_t& mover = movers[working[i]];
         keep.moves[mover.entity].result = move(snapshot, mover, nearby);
     });
+    gathered_by_moves = 0;
+    begun_in_two = 0;
+    for (const std::uint32_t i : working) {
+        const result_t& result = keep.moves[movers[i].entity].result;
+        gathered_by_moves += result.gathered;
+        begun_in_two += result.began_in_two ? 1 : 0;
+    }
 
     // Parents first, since moving one takes its children with it: a blocked child's set to its end
     // in the world once its parent's at its own, and one that wasn't blocked stays where it is
@@ -1243,6 +1412,14 @@ void set_collide_keeping(bool on) {
 
 std::size_t moves_worked_out() {
     return moves_worked;
+}
+
+std::size_t triangles_gathered() {
+    return gathered_by_moves;
+}
+
+std::size_t moves_begun_in_two() {
+    return begun_in_two;
 }
 
 std::size_t targets_built_again() {
