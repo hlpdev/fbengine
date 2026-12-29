@@ -705,6 +705,16 @@ TEST_CASE("a buffer's made and written out of memory leave nothing to find at th
     sweep_buffer([&] { return fbe::gpu::write_buffer(written, 0, bytes); });
     fbe_frame_flip(false);
     sweep_buffer([&] { return !fbe::gpu::read_buffer(written).empty(); });
+    // Through staging, more of it than a batch, so some's submitted ahead of the frame.
+    {
+        const std::vector<std::byte> many(std::size_t{ 72 } * 1024 * 1024, std::byte{ 5 });
+        fbe::gpu::buffer_t large = fbe::gpu::make_buffer(many.size(), usage);
+        REQUIRE(large.buffer != VK_NULL_HANDLE);
+        sweep_buffer([&] { return fbe::gpu::write_buffer(large, 0, many); });
+        CHECK(fbe::gpu::read_buffer(large) == many);
+        fbe::gpu::free_buffer(large);
+        fbe_frame_flip(false);
+    }
     // More than a ring holds, so it grows, from one that's there, which goes once the frame's done.
     REQUIRE(fbe::gpu::frame_memory(16, 16).data != nullptr);
     sweep_buffer([&] {

@@ -191,9 +191,9 @@ good modern engine on its own. Every structural choice is checked against both.
   4,096, frees nothing itself, in the middle of whatever wanted it, which may hold what freeing
   would move or end: it fails, saying it was for room (gpu::allocated). The exported call it's
   in, if it's one of a texture's (create, a target, a load's or a model's, a write, a read, a
-  reload), has undone what it began and holds nothing, so it frees what the frames already
-  submitted left, waiting on each one's fence and submitting nothing, and runs again from the
-  top; only if that has no room either does it submit what's recorded, wait, free what that
+  reload) or a camera's Prepare, has undone what it began and holds nothing, so it frees what the
+  frames already submitted left, waiting on each one's fence and submitting nothing, and runs again
+  from the top; only if that has no room either does it submit what's recorded, wait, free what that
   left, and run a last time (gpu::with_room), and a game that builds a level and leaves it over
   and over with no Flip between, a loader, a test, a server, runs out only of what's alive. What
   that forced submit can't make for want of room is dropped as a Flip's is, with fbe_error's why.
@@ -223,9 +223,19 @@ good modern engine on its own. Every structural choice is checked against both.
   Canvas.Prepare), each blend's pipeline in stored values and not, at its format and samples, as
   each pass's pipeline comes of one function that its pass and the prepare both ask. With the
   pipeline log on (fbe_gpu_set_pipeline_log), each pipeline a frame compiles at its recording, or
-  waits for, is a line a game takes, naming it and how long the frame spent on it. Writes
-  stage through the frame's ring, whose every frame in flight grows together, doubled, as one
-  frame first needs more; a geometry's buffers keep their size, made again only for more, at
+  waits for, is a line a game takes, naming it and how long the frame spent on it. A frame's
+  first 8 MB of writes to buffers stage through its ring, whose every frame in flight grows
+  together, doubled, as one frame first needs more, and which never shrinks; the rest, as a level's
+  geometry sent by a Prepare or its first frame, goes through 16 MB blocks of staging. Each 64 MB
+  of those, the uploads recorded so far are submitted ahead of the frame, and their blocks used
+  again once the GPU's done with them, waited for past 128 MB: so a level takes its geometry and at
+  most that, where the ring grew to hold all of it, twice, for good (2026-12-29: 1.2 GB took 4.2 GB,
+  now 1.4). Only the uploads are submitted, which go before all else in the frame, and only staging
+  is freed, which nothing else holds, so this can be amid a frame's own draws; an allocation with no
+  room frees it too, and staging makes do with blocks down to 1 MB. A spare block's kept for four
+  Flips, so a game that sends more than 8 MB every frame makes none. The GPU's time in the counters
+  hasn't those uploads. A Prepare holds nothing but the buffers it's filled, so it runs again with
+  no room as a texture's calls do. A geometry's buffers keep their size, made again only for more, at
   twice what they held. So a frame's draws make no buffer once what they draw has been drawn, or
   prepared.
   The window's images and the screen are sRGB, so drawing is in linear light. A camera can draw in

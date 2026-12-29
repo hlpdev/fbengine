@@ -326,6 +326,96 @@ TEST_CASE("the frame's ring gives aligned space, grows, and starts again each fr
     stop_gpu();
 }
 
+namespace {
+
+/// `size` bytes, no two words of them alike.
+std::vector<std::byte> numbered(std::size_t size, std::uint32_t from = 0) {
+    std::vector<std::uint32_t> words(size / 4);
+    for (std::size_t at = 0; at < words.size(); ++at) {
+        words[at] = from + static_cast<std::uint32_t>(at);
+    }
+    const auto bytes = std::as_bytes(std::span(words));
+    return { bytes.begin(), bytes.end() };
+}
+
+} // namespace
+
+// What a frame uploads past 8 MB goes through staging, submitted 64 MB at a time ahead of the
+// frame, and never more than 128 MB of it at once: writes that come after others, in the same batch
+// or a later one, are over them, and a submit that fails keeps what it had for the next.
+TEST_CASE("a frame's uploads go in batches, in order, through little memory", "[gpu][frees]") {
+    start();
+    constexpr auto storage = flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    constexpr std::size_t mega = std::size_t{ 1 } << 20U;
+    (void)fbe::gpu::frame_memory(16, 16);
+    fbe::tests::flip_till_freed();
+    // Only what starts with the GPU, and the frames' rings.
+    const std::uint32_t kept = fbe::gpu::allocations().count;
+    fbe::gpu::buffer_t buffer = fbe::gpu::make_buffer(200 * mega, storage);
+    REQUIRE(buffer.buffer != VK_NULL_HANDLE);
+    const VkDeviceSize before = fbe::gpu::memory_taken().now;
+    fbe::gpu::forget_most_memory();
+    std::vector<std::byte> expected = numbered(200 * mega);
+    SECTION("one write") {
+        require(fbe::gpu::write_buffer(buffer, 0, expected));
+    }
+    SECTION("many, over one another") {
+        const std::vector<std::byte> under = numbered(200 * mega, 7);
+        for (std::size_t at = 0; at < 200; at += 5) {
+            require(fbe::gpu::write_buffer(buffer, at * mega,
+                                           std::span(under).subspan(at * mega, 5 * mega)));
+            require(fbe::gpu::write_buffer(buffer, at * mega,
+                                           std::span(expected).subspan(at * mega, 5 * mega)));
+        }
+    }
+    SECTION("a batch's submit failing") {
+        fbe::gpu::inject(fbe::gpu::fault_t::SUBMIT);
+        for (std::size_t at = 0; at < 200; at += 5) {
+            require(fbe::gpu::write_buffer(buffer, at * mega,
+                                           std::span(expected).subspan(at * mega, 5 * mega)));
+        }
+        CHECK(!fbe::gpu::faulted(fbe::gpu::fault_t::SUBMIT));
+    }
+    SECTION("the frame's submit failing after batches") {
+        require(fbe::gpu::write_buffer(buffer, 0, expected));
+        fbe::gpu::inject(fbe::gpu::fault_t::SUBMIT);
+        fbe_frame_flip(false);
+    }
+    CAPTURE(before >> 20U, fbe::gpu::memory_taken().most >> 20U);
+    CHECK(fbe::gpu::memory_taken().most <= before + (VkDeviceSize{ 128 + 40 } * mega));
+    CHECK(fbe::gpu::read_buffer(buffer) == expected);
+    fbe::gpu::free_buffer(buffer);
+    fbe::tests::flip_till_freed();
+    CHECK(fbe::gpu::waiting_frees() == 0);
+    CHECK(fbe::gpu::allocations().count == kept);
+    CHECK(fbe_gpu_validation_errors() == 0);
+    stop_gpu();
+}
+
+// As many a game's moving instances: more than the ring takes of a frame's uploads, every frame.
+TEST_CASE("a game that uploads much every frame makes no buffer for it once it's going", "[gpu]") {
+    start();
+    constexpr auto storage = flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    constexpr std::size_t mega = std::size_t{ 1 } << 20U;
+    fbe::gpu::buffer_t buffer = fbe::gpu::make_buffer(4 * mega, storage);
+    const std::vector<std::byte> data = numbered(4 * mega);
+    std::uint64_t made = 0;
+    for (int frame = 0; frame < 20; ++frame) {
+        if (frame == 8) {
+            made = fbe::gpu::buffers_made();
+        }
+        for (int write = 0; write < 10; ++write) {
+            require(fbe::gpu::write_buffer(buffer, 0, data));
+        }
+        fbe_frame_flip(false);
+    }
+    CHECK(fbe::gpu::buffers_made() == made);
+    CHECK(fbe::gpu::read_buffer(buffer) == data);
+    fbe::gpu::free_buffer(buffer);
+    CHECK(fbe_gpu_validation_errors() == 0);
+    stop_gpu();
+}
+
 // A readback mid-frame submits what's recorded, but the frame goes on, and so does its ring: slices
 // handed out before it stay the frame's, and the ring starts again only as a Flip moves on.
 TEST_CASE("the frame's ring keeps its slices across a readback", "[gpu]") {

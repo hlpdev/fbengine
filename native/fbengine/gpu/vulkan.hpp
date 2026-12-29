@@ -39,11 +39,22 @@ struct buffer_t {
 
 /// One frame in flight: its commands, uploads first, what says the GPU's done with them, and what
 /// waits for that to be freed.
+/// A block of host-visible memory that buffers' uploads copy from, where the CPU writes it.
+struct staging_t {
+    buffer_t buffer;
+    std::byte* data = nullptr;
+};
+
 struct frame_t {
     VkCommandPool pool = VK_NULL_HANDLE;
     /// Copies into textures and buffers, submitted before the frame's own commands, so a draw
     /// anywhere in the frame sees them.
     VkCommandBuffer uploads = VK_NULL_HANDLE;
+    /// Uploads before those, ended so what they copy from is freed before the frame's done
+    /// (submit_uploads): yet to be submitted, as the submit failed, and submitted, whose buffers
+    /// go back to the pool as the frame's begun next.
+    std::vector<VkCommandBuffer> ended;
+    std::vector<VkCommandBuffer> sent;
     VkCommandBuffer commands = VK_NULL_HANDLE;
     /// The frame's first timestamp, submitted before everything else, uploads carried from a
     /// failed submit too, so the GPU's time counts them; never carried itself.
@@ -58,11 +69,18 @@ struct frame_t {
     std::vector<std::function<void()>> garbage;
     /// How many bytes of memory that frees, near enough: textures' and what uploads go through.
     VkDeviceSize garbage_bytes = 0;
+    /// The blocks its uploads yet to be submitted copy from, or its last submit's did, how much of
+    /// the last is used, and how many bytes they are.
+    std::vector<staging_t> staging;
+    VkDeviceSize staging_used = 0;
+    VkDeviceSize staging_bytes = 0;
     /// The frame's ring: host-visible memory for what's written every frame (gpu/buffer.hpp),
     /// where the CPU writes it, and how much of it the frame's given out.
     buffer_t ring;
     std::byte* ring_data = nullptr;
     VkDeviceSize ring_used = 0;
+    /// How much of that is buffers' uploads.
+    VkDeviceSize ring_uploads = 0;
     /// Two timestamps, as the frame's commands begin and end, where the device has them, and
     /// whether its last submit wrote them, to be read once the GPU's done with it.
     VkQueryPool timer = VK_NULL_HANDLE;
@@ -144,6 +162,18 @@ struct allocations_t {
 };
 allocations_t allocations();
 
+/// The device's memory VMA has taken now, in the blocks it gives allocations out of, and the most
+/// it's had at once since the GPU started, or since `forget_most_memory`, for the tests.
+struct memory_t {
+    VkDeviceSize now = 0;
+    VkDeviceSize most = 0;
+};
+memory_t memory_taken();
+void forget_most_memory();
+/// Lets the device have `most` bytes of memory, as one with no more would, for the tests: what'd
+/// go past that is refused as the device's would be. 0 is all it has.
+void limit_memory(VkDeviceSize most);
+
 /// Makes a frame a command pool of its own and its three command buffers, uploads, its own, and
 /// its first timestamp's; false,
 /// with fbe_error's why, if they can't be, and then it's left as it was.
@@ -176,6 +206,30 @@ VkCommandBuffer upload_commands();
 
 /// The frame being recorded, begun if it isn't.
 frame_t& recording_frame();
+
+/// How big a block of staging is, how many bytes of them a frame has before its uploads are
+/// submitted ahead of it, and the most there are at once, which a wait for the GPU sees to.
+constexpr VkDeviceSize staging_block = VkDeviceSize{ 16 } << 20U;
+constexpr VkDeviceSize staging_batch = VkDeviceSize{ 64 } << 20U;
+constexpr VkDeviceSize most_staging = VkDeviceSize{ 128 } << 20U;
+/// Submits the uploads recorded so far, if they copy from staging, so that's done with before the
+/// frame is; the frame goes on, with its graph, its commands, and its ring as they were, so this
+/// can be amid its draws, but not while what upload_commands gave is held. If the submit fails they
+/// go with the frame's own. Whether they were submitted.
+bool submit_uploads();
+/// How many bytes of staging there are but for what's spare: the frame's, and what's submitted
+/// ahead of it and not known to be done with.
+VkDeviceSize staging_held();
+/// Waits for the GPU to be done with the first uploads submitted ahead of their frame, and makes
+/// their staging spare; whether there were any.
+bool finish_uploads();
+/// Frees the staging of the uploads submitted ahead of their frame, waiting for the GPU to be done
+/// with it, and what's spare, for an allocation with no room: nothing but an upload holds it, and
+/// nothing's submitted, so this can be anywhere. Whether any was freed.
+bool free_staging();
+/// A block that's spare, empty if there's none, kept for a few Flips after it's used, so a game
+/// that uploads much every frame makes none.
+staging_t spare_staging();
 
 /// Has `free` run once the GPU is done with the frame being recorded, and every frame before it;
 /// `bytes` is the memory it frees, which release_heavy goes by.
@@ -263,16 +317,42 @@ void limit_allocations(std::int64_t most);
 bool at_allocation_limit();
 
 /// Makes something with VMA by `make`, which gives its VkResult, and says so if the device had no
-/// room for it. Nothing's freed for it here, where a caller holds what freeing would move or end.
+/// room for it. Nothing's freed for it here but staging that uploads are done with, as a caller
+/// holds what freeing anything else would move or end.
 template <typename Make>
 VkResult allocated(const Make& make) {
-    VkResult result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    if (!at_allocation_limit()) {
+    const auto once = [&make] {
+        if (at_allocation_limit()) {
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        }
         ++reached().allocations;
-        result = make();
+        return make();
+    };
+    const auto no_room = [](VkResult result) {
+        return result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_TOO_MANY_OBJECTS;
+    };
+    VkResult result = once();
+    if (no_room(result) && free_staging()) {
+        result = once();
     }
-    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_TOO_MANY_OBJECTS) {
+    if (no_room(result)) {
         say_no_room();
+    }
+    return result;
+}
+
+/// `allocated`, for a caller that holds nothing upload_commands gave: with no room, the uploads
+/// recorded so far that copy from staging are submitted, so that's freed for it too.
+template <typename Make>
+VkResult allocated_past_uploads(const Make& make) {
+    const bool said = said_no_room();
+    VkResult result = allocated(make);
+    if (result != VK_SUCCESS && submit_uploads()) {
+        result = allocated(make);
+        // There was room, so what was said of it isn't why anything after this fails.
+        if (result == VK_SUCCESS && !said) {
+            forget_no_room();
+        }
     }
     return result;
 }

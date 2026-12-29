@@ -10,6 +10,9 @@
 // left and runs again, and only if there's still no room submits what's recorded, waits, frees
 // that too, and runs a last time. A program that uploads and frees but doesn't flip has what's
 // recorded submitted, and what that left freed, whenever too much waits, as such a call begins.
+// Uploads that copy from staging are submitted ahead of their frame, a batch at a time, so what
+// they copy from is had again before the frame's done: only the uploads recorded so far, which go
+// before everything else the frame records anyway, so its graph and its draws are left alone.
 // And the counters of what the last frame did, its GPU time read from its timestamps once the
 // GPU's done with it.
 
@@ -19,6 +22,7 @@
 #include "gpu/vulkan.hpp"
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -32,12 +36,35 @@ using fbe::gpu::flag;
 /// gave up for a new one, and what they wait for to be freed, as their staging buffers.
 struct carried_t {
     VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer uploads = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> uploads;
     std::vector<std::function<void()>> garbage;
     VkDeviceSize garbage_bytes = 0;
+    std::vector<fbe::gpu::staging_t> staging;
+    VkDeviceSize staging_bytes = 0;
+};
+
+/// Uploads submitted ahead of their frame: what's signaled as they're done, and what they copy
+/// from.
+struct batch_t {
+    VkFence done = VK_NULL_HANDLE;
+    std::vector<fbe::gpu::staging_t> staging;
+    VkDeviceSize bytes = 0;
+};
+
+/// A block of staging nothing copies from, and how many Flips there had been when it was last used.
+struct spare_t {
+    fbe::gpu::staging_t block;
+    std::uint32_t flip = 0;
 };
 
 std::vector<carried_t> carried;
+std::vector<batch_t> batches;
+/// As many as there are at once, the first `spare_count` of them there: a list that takes no memory
+/// of its own as the GPU's done with a block.
+std::array<spare_t, fbe::gpu::most_staging / fbe::gpu::staging_block> spares{};
+std::size_t spare_count = 0;
+/// How many Flips a spare block's kept for: as many as it takes to come round again.
+constexpr std::uint32_t spare_flips = fbe::gpu::frames_in_flight + 2;
 /// What's freed with the next frame begun, which holds no memory of the device: after_next_frame.
 std::vector<std::function<void()>> with_next;
 
@@ -100,8 +127,56 @@ void read_timer(const fbe::gpu::device_t& gpu, fbe::gpu::frame_t& frame) {
     gpu_time = static_cast<float>(static_cast<double>(ticks) * gpu.timestamp_period / 1.0e6);
 }
 
+void destroy(const fbe::gpu::staging_t& block) {
+    vmaDestroyBuffer(fbe::gpu::device()->allocator, block.buffer.buffer, block.buffer.memory);
+}
+
+/// Has blocks the GPU's done with be spare: those of the size a block is, and no more than there
+/// are at once; the rest are freed. A lost GPU has no use for any.
+void retire(std::vector<fbe::gpu::staging_t>& blocks) {
+    for (const fbe::gpu::staging_t& block : blocks) {
+        if (spare_count < spares.size() && block.buffer.size == fbe::gpu::staging_block &&
+            !fbe::gpu::lost()) {
+            spares.at(spare_count++) = { .block = block, .flip = flips };
+        } else {
+            destroy(block);
+        }
+    }
+    blocks.clear();
+}
+
+/// Frees the spare blocks last used `ago` Flips ago or longer.
+void free_spares(std::uint32_t ago = 0) {
+    std::size_t kept = 0;
+    for (std::size_t at = 0; at < spare_count; ++at) {
+        const spare_t spare = spares.at(at);
+        if (flips - spare.flip >= ago) {
+            destroy(spare.block);
+        } else {
+            spares.at(kept++) = spare;
+        }
+    }
+    spare_count = kept;
+}
+
+/// Makes the staging spare of each batch the GPU's done with, or, if `all`, which it is with them
+/// all.
+void collect_batches(bool all) {
+    std::size_t done = 0;
+    while (done < batches.size() && (all || vkGetFenceStatus(fbe::gpu::device()->device,
+                                                             batches[done].done) == VK_SUCCESS)) {
+        retire(batches[done].staging);
+        vkDestroyFence(fbe::gpu::device()->device, batches[done].done, nullptr);
+        ++done;
+    }
+    batches.erase(batches.begin(), batches.begin() + static_cast<std::ptrdiff_t>(done));
+}
+
 /// Frees what a frame left, which the GPU is done with.
 void collect(fbe::gpu::frame_t& frame) {
+    retire(frame.staging);
+    frame.staging_used = 0;
+    frame.staging_bytes = 0;
     // A free can leave more for later, which goes on the list again, after these.
     const std::vector<std::function<void()>> garbage = std::move(frame.garbage);
     frame.garbage.clear();
@@ -121,8 +196,16 @@ fbe::gpu::frame_t& begin() {
     }
     fbe::gpu::lose(fbe::gpu::wait_for(gpu.device, frame.done));
     collect(frame);
+    collect_batches(false);
     read_timer(gpu, frame);
     vkResetCommandPool(gpu.device, frame.pool, 0);
+    for (std::vector<VkCommandBuffer>* buffers : { &frame.sent, &frame.ended }) {
+        if (!buffers->empty()) {
+            vkFreeCommandBuffers(gpu.device, frame.pool,
+                                 static_cast<std::uint32_t>(buffers->size()), buffers->data());
+            buffers->clear();
+        }
+    }
     ++asked.recordings;
     const VkCommandBufferBeginInfo info{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -145,10 +228,70 @@ fbe::gpu::frame_t& begin() {
 
 /// Frees what a failed submit's uploads were carrying, and their pool, now.
 void drop(const fbe::gpu::device_t& gpu, const carried_t& carry) {
+    for (const fbe::gpu::staging_t& block : carry.staging) {
+        destroy(block);
+    }
     for (const std::function<void()>& free : carry.garbage) {
         free();
     }
     vkDestroyCommandPool(gpu.device, carry.pool, nullptr);
+}
+
+/// Adds the uploads that go before the frame's own: a failed submit's, and those of the frame's
+/// ended before.
+void add_ended(const fbe::gpu::frame_t& frame, std::vector<VkCommandBufferSubmitInfo>& commands) {
+    const auto add = [&commands](const std::vector<VkCommandBuffer>& uploads) {
+        for (VkCommandBuffer buffer : uploads) {
+            commands.push_back({
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+                .commandBuffer = buffer,
+            });
+        }
+    };
+    for (const carried_t& carry : carried) {
+        add(carry.uploads);
+    }
+    add(frame.ended);
+}
+
+/// Has room for all that add_ended and add_ended_done add, and `more` uploads ended, before the
+/// submit between them, so nothing after it can run out of memory and leave them to be submitted
+/// twice.
+void reserve_ended(fbe::gpu::frame_t& frame, std::vector<VkCommandBufferSubmitInfo>& commands,
+                   std::size_t more) {
+    std::size_t uploads = frame.ended.size() + more;
+    std::size_t garbage = frame.garbage.size() + carried.size();
+    std::size_t staging = frame.staging.size();
+    for (const carried_t& carry : carried) {
+        uploads += carry.uploads.size();
+        garbage += carry.garbage.size();
+        staging += carry.staging.size();
+    }
+    commands.reserve(commands.size() + uploads);
+    frame.garbage.reserve(garbage);
+    frame.staging.reserve(staging);
+    frame.ended.reserve(frame.ended.size() + more);
+    frame.sent.reserve(frame.sent.size() + frame.ended.size() + more);
+}
+
+/// What was carried, submitted now, is freed with the frame, once the GPU's done with it, and the
+/// uploads it ended before go back to its pool then.
+void add_ended_done(fbe::gpu::frame_t& frame) {
+    for (carried_t& carry : carried) {
+        for (std::function<void()>& free : carry.garbage) {
+            frame.garbage.push_back(std::move(free));
+        }
+        frame.garbage_bytes += carry.garbage_bytes;
+        // Before the frame's own, whose last is the one being filled.
+        frame.staging.insert(frame.staging.begin(), carry.staging.begin(), carry.staging.end());
+        frame.staging_bytes += carry.staging_bytes;
+        frame.garbage.emplace_back([pool = carry.pool] {
+            vkDestroyCommandPool(fbe::gpu::device()->device, pool, nullptr);
+        });
+    }
+    carried.clear();
+    frame.sent.insert(frame.sent.end(), frame.ended.begin(), frame.ended.end());
+    frame.ended.clear();
 }
 
 /// Ends and submits the frame's commands with its fence, after any uploads a failed submit
@@ -178,17 +321,12 @@ bool submit(const fbe::gpu::device_t& gpu, fbe::gpu::frame_t& frame, VkSemaphore
         .stageMask = output,
     };
     std::vector<VkCommandBufferSubmitInfo> commands;
-    commands.reserve(carried.size() + 3);
+    reserve_ended(frame, commands, 3);
     commands.push_back({
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
         .commandBuffer = frame.timing,
     });
-    for (const carried_t& carry : carried) {
-        commands.push_back({
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-            .commandBuffer = carry.uploads,
-        });
-    }
+    add_ended(frame, commands);
     for (VkCommandBuffer buffer : { frame.uploads, frame.commands }) {
         commands.push_back({
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
@@ -224,16 +362,25 @@ bool submit(const fbe::gpu::device_t& gpu, fbe::gpu::frame_t& frame, VkSemaphore
         // and the frame gets a new one; on a lost device, or with no memory for a new pool,
         // they're freed with everything carried before.
         VkCommandPool pool = frame.pool;
-        VkCommandBuffer uploads = frame.uploads;
+        std::vector<VkCommandBuffer> uploads = frame.ended;
+        uploads.push_back(frame.uploads);
         if (result != VK_ERROR_DEVICE_LOST && fbe::gpu::make_frame_commands(gpu, frame)) {
             carried.push_back({
                 .pool = pool,
-                .uploads = uploads,
+                .uploads = std::move(uploads),
                 .garbage = std::move(frame.garbage),
                 .garbage_bytes = frame.garbage_bytes,
+                .staging = std::move(frame.staging),
+                .staging_bytes = frame.staging_bytes,
             });
             frame.garbage.clear();
             frame.garbage_bytes = 0;
+            frame.staging.clear();
+            frame.staging_used = 0;
+            frame.staging_bytes = 0;
+            // They're the pool's that's carried, and go with it.
+            frame.ended.clear();
+            frame.sent.clear();
             // Writes that were passes in the frame's commands go into the graph again, first.
             fbe::gpu::carry_passes();
         } else {
@@ -246,16 +393,7 @@ bool submit(const fbe::gpu::device_t& gpu, fbe::gpu::frame_t& frame, VkSemaphore
         fbe::gpu::remake_frame(gpu, frame);
         return fbe::gpu::fail_vulkan("the GPU couldn't run the frame", result);
     }
-    // What was carried is freed with the frame, once the GPU's done with it.
-    for (carried_t& carry : carried) {
-        for (std::function<void()>& free : carry.garbage) {
-            frame.garbage.push_back(std::move(free));
-        }
-        frame.garbage.emplace_back([pool = carry.pool] {
-            vkDestroyCommandPool(fbe::gpu::device()->device, pool, nullptr);
-        });
-    }
-    carried.clear();
+    add_ended_done(frame);
     return true;
 }
 
@@ -286,12 +424,16 @@ bool give_up(const fbe::gpu::device_t& gpu, fbe::gpu::frame_t& frame) {
         drop(gpu, carry);
     }
     carried.clear();
+    collect_batches(true);
+    free_spares();
     return fbe::gpu::fail_lost();
 }
 
-/// Frees what each frame that isn't being recorded left, waiting for the GPU to be done with it;
-/// false if the GPU's lost or couldn't be waited for.
+/// Frees what each frame that isn't being recorded left, and the staging of uploads submitted ahead
+/// of theirs, waiting for the GPU to be done with it; false if the GPU's lost or couldn't be waited
+/// for.
 bool collect_done(fbe::gpu::device_t& gpu) {
+    while (fbe::gpu::finish_uploads()) {}
     for (fbe::gpu::frame_t& frame : gpu.frames) {
         if (frame.begun) {
             continue;
@@ -302,7 +444,8 @@ bool collect_done(fbe::gpu::device_t& gpu) {
         }
         collect(frame);
     }
-    return true;
+    free_spares();
+    return !fbe::gpu::lost();
 }
 
 } // namespace
@@ -321,17 +464,135 @@ frame_t& recording_frame() {
     return begin();
 }
 
+bool submit_uploads() {
+    if (device() == nullptr || lost()) {
+        return false;
+    }
+    const device_t& gpu = *device();
+    frame_t& frame = device()->frames[device()->frame];
+    if (!frame.begun || frame.staging.empty()) {
+        return false;
+    }
+    const autoreleased_t autoreleased;
+    // All that can fail first, so the frame's left as it was if any does.
+    std::vector<VkCommandBufferSubmitInfo> commands;
+    reserve_ended(frame, commands, 1);
+    batches.reserve(batches.size() + 1);
+    const VkCommandBufferAllocateInfo next_info{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = frame.pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1,
+    };
+    VkCommandBuffer next = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(gpu.device, &next_info, &next) != VK_SUCCESS) {
+        return false;
+    }
+    const VkFenceCreateInfo fence_info{ .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    VkFence done = VK_NULL_HANDLE;
+    if (vkCreateFence(gpu.device, &fence_info, nullptr, &done) != VK_SUCCESS) {
+        vkFreeCommandBuffers(gpu.device, frame.pool, 1, &next);
+        return false;
+    }
+    ++asked.recordings;
+    const VkCommandBufferBeginInfo begin_info{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = flag<VkCommandBufferUsageFlags>(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT),
+    };
+    vkBeginCommandBuffer(next, &begin_info);
+    vkEndCommandBuffer(frame.uploads);
+    frame.ended.push_back(frame.uploads);
+    frame.uploads = next;
+    add_ended(frame, commands);
+    const VkSubmitInfo2 info{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+        .commandBufferInfoCount = static_cast<std::uint32_t>(commands.size()),
+        .pCommandBufferInfos = commands.data(),
+    };
+    VkResult result = VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (faulted(fault_t::LOST)) {
+        result = VK_ERROR_DEVICE_LOST;
+    } else if (!faulted(fault_t::SUBMIT)) {
+        result = gpu.queue_submit(gpu.queue, 1, &info, done);
+        ++submits;
+        ++asked.submits;
+    }
+    if (result != VK_SUCCESS) {
+        // Its uploads are the frame's still, submitted with it.
+        vkDestroyFence(gpu.device, done, nullptr);
+        lose(result);
+        return false;
+    }
+    add_ended_done(frame);
+    batches.push_back({
+        .done = done,
+        .staging = std::move(frame.staging),
+        .bytes = frame.staging_bytes,
+    });
+    frame.staging.clear();
+    frame.staging_used = 0;
+    frame.staging_bytes = 0;
+    return true;
+}
+
+VkDeviceSize staging_held() {
+    collect_batches(false);
+    VkDeviceSize held = 0;
+    for (const frame_t& frame : device()->frames) {
+        held += frame.staging_bytes;
+    }
+    for (const carried_t& carry : carried) {
+        held += carry.staging_bytes;
+    }
+    for (const batch_t& batch : batches) {
+        held += batch.bytes;
+    }
+    return held;
+}
+
+bool finish_uploads() {
+    if (batches.empty()) {
+        return false;
+    }
+    const device_t& gpu = *device();
+    const VkResult waited = wait_for(gpu.device, batches.front().done);
+    if (lose(waited) || waited != VK_SUCCESS) {
+        return false;
+    }
+    retire(batches.front().staging);
+    vkDestroyFence(gpu.device, batches.front().done, nullptr);
+    batches.erase(batches.begin());
+    return true;
+}
+
+bool free_staging() {
+    if (device() == nullptr || lost()) {
+        return false;
+    }
+    while (finish_uploads()) {}
+    const bool any = spare_count != 0;
+    free_spares();
+    return any;
+}
+
+staging_t spare_staging() {
+    return spare_count != 0 ? spares.at(--spare_count).block : staging_t{};
+}
+
 std::size_t waiting_frees() {
     const device_t* gpu = device();
     if (gpu == nullptr) {
         return 0;
     }
-    std::size_t waiting = 0;
+    std::size_t waiting = spare_count;
     for (const frame_t& frame : gpu->frames) {
-        waiting += frame.garbage.size();
+        waiting += frame.garbage.size() + frame.staging.size();
     }
     for (const carried_t& carry : carried) {
-        waiting += carry.garbage.size();
+        waiting += carry.garbage.size() + carry.staging.size();
+    }
+    for (const batch_t& batch : batches) {
+        waiting += batch.staging.size();
     }
     return waiting + with_next.size();
 }
@@ -457,9 +718,9 @@ void release_heavy() {
     }
     // Only what's yet to be submitted: what's submitted goes as the frames after it begin.
     const frame_t& frame = gpu->frames[gpu->frame];
-    VkDeviceSize waiting = frame.begun ? frame.garbage_bytes : 0;
+    VkDeviceSize waiting = frame.begun ? frame.garbage_bytes + frame.staging_bytes : 0;
     for (const carried_t& carry : carried) {
-        waiting += carry.garbage_bytes;
+        waiting += carry.garbage_bytes + carry.staging_bytes;
     }
     if (waiting <= waiting_limit) {
         return;
@@ -601,6 +862,8 @@ bool submit_frame(VkSemaphore wait, VkSemaphore signal) {
     age_transients();
     // VMA reads the driver's memory budget again each frame.
     vmaSetCurrentFrameIndex(gpu.allocator, ++flips);
+    collect_batches(false);
+    free_spares(spare_flips);
     // What the frame did, which its submit ends, the GPU's time a frame or two behind.
     counted = counting;
     counted.transient_images = static_cast<std::int32_t>(transient_images());
@@ -626,6 +889,7 @@ bool submit_frame(VkSemaphore wait, VkSemaphore signal) {
     // Its ring starts again as the frame's begun next, once the GPU's done with it; a readback's
     // submit, mid-frame, leaves it, as slices handed out before are still the frame's.
     frame.ring_used = 0;
+    frame.ring_uploads = 0;
     gpu.frame = (gpu.frame + 1) % frames_in_flight;
     return submitted;
 }
@@ -695,11 +959,14 @@ void stop_frames() {
         frame.ring = {};
         frame.ring_data = nullptr;
         frame.ring_used = 0;
+        frame.ring_uploads = 0;
     }
     for (const carried_t& carry : carried) {
         drop(gpu, carry);
     }
     carried.clear();
+    collect_batches(true);
+    free_spares();
     gpu.frame = 0;
     allocation_limit = -1;
     waiting_limit = most_waiting;

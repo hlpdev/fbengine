@@ -21,9 +21,12 @@ buffer_t make_buffer(VkDeviceSize size, VkBufferUsageFlags usage);
 /// Frees a buffer once the GPU's done with the frame being recorded, and empties it.
 void free_buffer(buffer_t& buffer);
 
-/// Writes `bytes` into a buffer at `offset` through the frame's ring in its uploads (or a staging
-/// buffer of their own, past 8 MB), so every draw of the frame reads them, those recorded before
-/// too; false, with fbe_error's why, if they're not in it.
+/// Writes `bytes` into a buffer at `offset` in the frame's uploads, so every draw of the frame
+/// reads them, those recorded before too: through its ring, or, past the first 8 MB a frame writes,
+/// through staging, 64 MB of which at a time is submitted ahead of the frame and freed as the GPU's
+/// done with it, never more than 128 MB at once. Nothing that upload_commands gave is held across
+/// it. False, with fbe_error's why, if they're not in it, or there's no room to stage them, and
+/// then some of them may have been written.
 bool write_buffer(const buffer_t& buffer, VkDeviceSize offset, std::span<const std::byte> bytes);
 
 /// Writes `bytes` into a buffer as `regions` say, whose sources are offsets into `bytes` and whose

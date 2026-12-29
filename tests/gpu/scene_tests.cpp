@@ -7105,6 +7105,193 @@ TEST_CASE("a frame's new pipelines are made on workers while it goes on", "[gpu]
     CHECK(fbe_gpu_validation_errors() == 0);
 }
 
+namespace {
+
+/// A level's worth of geometry, 256 MB of it in 96 meshes, none of it sent yet: a grid of 12 by 8
+/// squares over the camera's view, each of a color of its own, whose corners are the last of its
+/// many vertices, so a square's there only if all of it was sent.
+struct level_t {
+    static constexpr std::int32_t across = 12;
+    static constexpr std::int32_t up = 8;
+    static constexpr std::size_t vertex_count = 50'000;
+    static constexpr VkDeviceSize bytes =
+        VkDeviceSize{ across } * up * vertex_count * sizeof(fbe_vertex_t);
+    scene_t scene;
+
+    level_t() {
+        require(fbe_camera_set_projection(scene.camera, FBE_PROJECTION_ORTHOGRAPHIC));
+        require(fbe_camera_set_orthographic_height(scene.camera, 2.0F));
+        const std::uint64_t material = unlit(1.0F, 1.0F, 1.0F);
+        require(fbe_material_set_vertex_colors(material, true));
+        std::vector<fbe_vertex_t> vertices(vertex_count);
+        const auto first = static_cast<std::uint32_t>(vertex_count - 4);
+        const std::array<std::uint32_t, 6> indices{
+            first, first + 1, first + 2, first, first + 2, first + 3,
+        };
+        for (std::int32_t y = 0; y < up; ++y) {
+            for (std::int32_t x = 0; x < across; ++x) {
+                const float left = (static_cast<float>(x) * 2.0F / across) - 1.0F;
+                const float low = (static_cast<float>(y) * 2.0F / up) - 1.0F;
+                const fbe_color_t color = color_of(x, y);
+                const auto corner = [&](std::size_t at, float right, float high) {
+                    vertices[first + at] = {
+                        .position = {
+                            .x = left + (right * 2.0F / across),
+                            .y = low + (high * 2.0F / up),
+                            .z = 0.0F,
+                        },
+                        .normal = { .x = 0.0F, .y = 0.0F, .z = 1.0F },
+                        .color = color,
+                    };
+                };
+                corner(0, 0.0F, 0.0F);
+                corner(1, 1.0F, 0.0F);
+                corner(2, 1.0F, 1.0F);
+                corner(3, 0.0F, 1.0F);
+                const std::uint64_t geometry = fbe_geometry_create();
+                require(fbe_geometry_add_surface(geometry) == 0);
+                require(fbe_surface_add_vertices(geometry, 0, vertices.data(),
+                                                 static_cast<std::int32_t>(vertices.size())) == 0);
+                require(fbe_surface_add_triangles(geometry, 0, indices.data(), 6) == 0);
+                const std::uint64_t mesh = fbe_entity_create(scene.world, 0, FBE_ENTITY_MESH);
+                require(fbe_mesh_set_geometry(mesh, geometry));
+                fbe_geometry_release(geometry);
+                require(fbe_mesh_set_material(mesh, material));
+                require(fbe_entity_set_position(mesh, 0.0F, 0.0F, -3.0F, FBE_SPACE_WORLD));
+            }
+        }
+        fbe_material_release(material);
+    }
+
+    static fbe_color_t color_of(std::int32_t x, std::int32_t y) {
+        return {
+            .r = x % 2 == 0 ? 1.0F : 0.0F,
+            .g = y % 2 == 0 ? 1.0F : 0.0F,
+            .b = 1.0F,
+            .a = 1.0F,
+        };
+    }
+
+    /// Whether every square's drawn, in its color.
+    [[nodiscard]] bool right() const {
+        const fbe::golden::frame_t frame = scene.drawn();
+        for (std::int32_t y = 0; y < up; ++y) {
+            for (std::int32_t x = 0; x < across; ++x) {
+                const fbe_color_t color = color_of(x, y);
+                const auto byte = [](float part) {
+                    return static_cast<std::uint8_t>(part * 255.0F);
+                };
+                const auto at_x =
+                    static_cast<std::uint32_t>(((2 * x) + 1) * frame_size / (2 * across));
+                const auto at_y = static_cast<std::uint32_t>(
+                    frame_size - 1 - (((2 * y) + 1) * frame_size / (2 * up)));
+                if (!near(pixel(frame, at_x, at_y),
+                          { byte(color.r), byte(color.g), byte(color.b) })) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+};
+
+/// The most either frame's ring holds.
+VkDeviceSize largest_ring() {
+    VkDeviceSize most = 0;
+    for (const fbe::gpu::frame_t& frame : fbe::gpu::device()->frames) {
+        most = std::max(most, frame.ring.size);
+    }
+    return most;
+}
+
+/// What a level's geometry may take of the device's memory past what's left of it once it's sent:
+/// a batch of staging, and what each frame has of its own.
+constexpr VkDeviceSize staging_and_frames = VkDeviceSize{ 128 + 40 } << 20U;
+
+} // namespace
+
+// Its uploads go in batches, each freed as the GPU's done with it, and none grows the ring that
+// each frame keeps, however much there is: a level of 1.2 GB took 2.3 GB more as it was prepared,
+// and kept 1 GB of that.
+TEST_CASE("a level sent to the GPU takes little more than its geometry", "[gpu][scene][frees]") {
+    const level_t level;
+    (void)fbe::gpu::frame_memory(16, 16);
+    const VkDeviceSize before = fbe::gpu::memory_taken().now;
+    fbe::gpu::forget_most_memory();
+    SECTION("prepared") {
+        require(fbe_render_prepare(level.scene.camera));
+    }
+    SECTION("drawn with no Prepare") {
+        require(fbe_render_world(level.scene.world, 1.0F));
+    }
+    fbe_frame_flip(false);
+    const VkDeviceSize most = fbe::gpu::memory_taken().most;
+    fbe::tests::flip_till_freed();
+    const VkDeviceSize left = fbe::gpu::memory_taken().now;
+    CAPTURE(before >> 20U, most >> 20U, left >> 20U, level_t::bytes >> 20U);
+    CHECK(fbe::gpu::waiting_frees() == 0);
+    CHECK(largest_ring() <= VkDeviceSize{ 16 } << 20U);
+    CHECK(most <= left + staging_and_frames);
+    // VMA's last block may be mostly room.
+    CHECK(left <= before + level_t::bytes + (VkDeviceSize{ 256 + 40 } << 20U));
+    CHECK(level.right());
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
+// A device with room for the level and less than a batch's staging has all of it, in more, smaller
+// batches.
+TEST_CASE("a level is sent with little room past its geometry", "[gpu][scene][frees]") {
+    const level_t level;
+    (void)fbe::gpu::frame_memory(16, 16);
+    fbe::gpu::limit_memory(fbe::gpu::memory_taken().now + level_t::bytes +
+                           (VkDeviceSize{ 64 } << 20U));
+    bool sent = false;
+    SECTION("prepared") {
+        sent = fbe_render_prepare(level.scene.camera);
+    }
+    SECTION("drawn with no Prepare") {
+        sent = fbe_render_world(level.scene.world, 1.0F);
+    }
+    INFO(fbe_error());
+    CHECK(sent);
+    fbe::gpu::limit_memory(0);
+    CHECK(level.right());
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
+// A Prepare holds nothing but what's sent, which is there still when it's run again, so with no
+// room it frees what waits, as a texture's calls do; a frame's own draw doesn't.
+TEST_CASE("a camera's prepare with no room frees what waits and goes on", "[gpu][scene][frees]") {
+    const scene_t scene;
+    wall(scene.world, -3.0F, 10.0F, unlit(0.0F, 1.0F, 0.0F));
+    (void)fbe::gpu::frame_memory(16, 16);
+    // Waiting with the frame that's recorded.
+    const std::vector<std::uint8_t> pixels(std::size_t{ 16 } * 16 * 4, 200);
+    for (int texture = 0; texture < 4; ++texture) {
+        const std::uint64_t made = fbe_texture_create(16, 16, FBE_TEXTURE_RGBA8, false);
+        require(made != 0);
+        require(fbe_texture_write(made, 0, 0, 16, 16, pixels.data(), 16 * 4));
+        require(fbe_texture_release(made));
+    }
+    REQUIRE(fbe::gpu::waiting_frees() >= 8);
+    fbe::gpu::limit_allocations(static_cast<std::int64_t>(fbe::gpu::allocations().count));
+    const bool prepared = fbe_render_prepare(scene.camera);
+    INFO(fbe_error());
+    CHECK(prepared);
+    // With nothing left to free it fails, and says why.
+    const std::uint64_t another = wall(scene.world, -4.0F, 1.0F, unlit(1.0F, 0.0F, 0.0F));
+    (void)fbe::gpu::release_waiting();
+    fbe::gpu::limit_allocations(static_cast<std::int64_t>(fbe::gpu::allocations().count));
+    CHECK_FALSE(fbe_render_prepare(scene.camera));
+    CHECK(std::string_view(fbe_error()).contains("(VkResult -2)"));
+    CHECK_FALSE(fbe::render::preparing());
+    fbe::gpu::limit_allocations(-1);
+    require(fbe_entity_free(another));
+    fbe_frame_flip(false);
+    CHECK(near(middle(scene.drawn()), { 0, 255, 0 }));
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
 TEST_CASE("a camera prepared draws what it couldn't see with nothing more made", "[gpu][scene]") {
     const scene_t scene;
     // Behind the camera, and hidden: out of what a frame draws.

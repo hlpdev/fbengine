@@ -25,6 +25,16 @@ inline void require(bool worked) {
     REQUIRE(worked);
 }
 
+/// Flips with nothing drawn, the GPU done with what was, till what the frames left and staging kept
+/// for a few Flips is freed.
+inline void flip_till_freed() {
+    fbe_frame_flip(false);
+    fbe::gpu::wait_idle(fbe::gpu::device()->device);
+    for (int frame = 0; frame < 8; ++frame) {
+        fbe_frame_flip(false);
+    }
+}
+
 /// Sets an environment variable, as the loader and SDL read them, before they start.
 inline void set_variable(const char* name, const char* value) {
 #ifdef _WIN32

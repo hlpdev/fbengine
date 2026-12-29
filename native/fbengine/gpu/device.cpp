@@ -308,6 +308,31 @@ std::uint32_t queue_family(VkPhysicalDevice physical, VkSurfaceKHR surface) {
     return UINT32_MAX;
 }
 
+/// The device's memory VMA has, and the most the tests let it, 0 for all there is.
+fbe::gpu::memory_t taken{};
+VkDeviceSize memory_limit = 0;
+
+/// vkAllocateMemory for VMA, which refuses what the tests' limit has no room for.
+VKAPI_ATTR VkResult VKAPI_CALL allocate_memory(VkDevice device, const VkMemoryAllocateInfo* info,
+                                               const VkAllocationCallbacks* callbacks,
+                                               VkDeviceMemory* memory) {
+    if (memory_limit != 0 && taken.now + info->allocationSize > memory_limit) {
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    return vkAllocateMemory(device, info, callbacks, memory);
+}
+
+void VKAPI_PTR took_memory(VmaAllocator /*allocator*/, std::uint32_t /*type*/,
+                           VkDeviceMemory /*memory*/, VkDeviceSize size, void* /*data*/) {
+    taken.now += size;
+    taken.most = std::max(taken.most, taken.now);
+}
+
+void VKAPI_PTR gave_memory(VmaAllocator /*allocator*/, std::uint32_t /*type*/,
+                           VkDeviceMemory /*memory*/, VkDeviceSize size, void* /*data*/) {
+    taken.now -= size;
+}
+
 /// Whether `physical`'s shaders read memory as nothing but uints, as device_t::reads_uints says:
 /// if it's Intel's Windows driver, or for a test, whatever it is, if the environment's
 /// FBE_INTEL_SHADERS is 1.
@@ -634,6 +659,9 @@ bool make_device(const candidate_t& candidate, VkSurfaceKHR surface) {
     };
     VmaVulkanFunctions functions{};
     vmaImportVulkanFunctionsFromVolk(&allocator_info, &functions);
+    functions.vkAllocateMemory = allocate_memory;
+    const VmaDeviceMemoryCallbacks callbacks{ .pfnAllocate = took_memory, .pfnFree = gave_memory };
+    allocator_info.pDeviceMemoryCallbacks = &callbacks;
     allocator_info.pVulkanFunctions = &functions;
     const VkResult allocator = vmaCreateAllocator(&allocator_info, &current.allocator);
     if (allocator != VK_SUCCESS) {
@@ -688,6 +716,8 @@ void destroy_device() {
         vkDestroyDevice(current.device, nullptr);
     }
     current = {};
+    memory_limit = 0;
+    taken.most = taken.now;
 }
 
 /// The sum over the GPU's own memory, its device-local heaps, of one of VMA's budgets' figures:
@@ -898,6 +928,18 @@ allocations_t allocations() {
         .count = statistics.total.statistics.allocationCount,
         .bytes = statistics.total.statistics.allocationBytes,
     };
+}
+
+memory_t memory_taken() {
+    return taken;
+}
+
+void forget_most_memory() {
+    taken.most = taken.now;
+}
+
+void limit_memory(VkDeviceSize most) {
+    memory_limit = most;
 }
 
 const char* first_validation_error() {

@@ -1283,17 +1283,21 @@ bool draw_camera(std::uint32_t slot, float tween) {
 
 namespace {
 
+/// Prepares a camera, as fbe_render_prepare does. It adds nothing to the frame's graph and holds
+/// nothing past its call but what it's sent, whole buffers a second run has already, so with no
+/// room it frees what waits and runs again, which a frame's own draw can't.
 bool prepare_camera(std::uint32_t slot) {
-    prepare_running = true;
-    bool prepared = false;
-    try {
-        prepared = draw_camera(slot, 1.0F);
-    } catch (...) {
+    return gpu::with_room([slot] {
+        prepare_running = true;
+        bool prepared = false;
+        try {
+            prepared = draw_camera(slot, 1.0F);
+        } catch (const std::bad_alloc&) {
+            fail("out of memory");
+        }
         prepare_running = false;
-        throw;
-    }
-    prepare_running = false;
-    return prepared;
+        return prepared;
+    });
 }
 
 } // namespace

@@ -1,5 +1,6 @@
-// Buffers on the GPU, written through the frame's ring in its uploads, freed after their frame;
-// and each frame in flight's ring of host-visible, coherent memory, given out a slice at a time and
+// Buffers on the GPU, written through the frame's ring in its uploads, or, past 8 MB of them a
+// frame, through staging submitted ahead of it in batches, and freed after their frame; and each
+// frame in flight's ring of host-visible, coherent memory, given out a slice at a time and
 // started again as the frame begins, kept from frame to frame and doubled as a frame needs more.
 
 #include "gpu/buffer.hpp"
@@ -23,9 +24,13 @@ using fbe::gpu::flag;
 /// The least a ring holds, which it doubles from as a frame needs more.
 constexpr VkDeviceSize least_ring = VkDeviceSize{ 1 } << 20U;
 
-/// The most a write stages through the ring: one larger, as a big model's first, has a staging
-/// buffer of its own, so the ring that every frame keeps isn't grown to it.
+/// The most of a frame's writes that go through its ring, all of them together, which is kept from
+/// frame to frame, as what a game moves every frame needs: what's past it, as a level's geometry
+/// is, goes through staging, so the ring isn't grown to it.
 constexpr VkDeviceSize most_in_ring = VkDeviceSize{ 8 } << 20U;
+
+/// The least staging that's made, where there's no room for a whole block.
+constexpr VkDeviceSize least_staging = VkDeviceSize{ 1 } << 20U;
 
 /// How many buffers have been made, on the GPU and the CPU's alike.
 std::uint64_t buffers_made_count = 0;
@@ -83,9 +88,10 @@ VkDeviceAddress address_of(VkBuffer buffer) {
 }
 
 /// A buffer of host-visible, coherent memory the CPU writes or reads through `mapped`, for
-/// `usage`; false, with fbe_error's why, if it can't be made.
+/// `usage`; false, with fbe_error's why, if it can't be made. If it's `apart`, its memory's its
+/// own, given back to the device as it's freed.
 bool make_host_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool reading,
-                      fbe::gpu::buffer_t& made, std::byte*& mapped) {
+                      fbe::gpu::buffer_t& made, std::byte*& mapped, bool apart = false) {
     const fbe::gpu::device_t& gpu = *fbe::gpu::device();
     const VkBufferCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -98,13 +104,15 @@ bool make_host_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool reading,
             (reading ? flag<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT)
                      : flag<VmaAllocationCreateFlags>(
                            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT)) |
-            flag<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_MAPPED_BIT),
+            flag<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_MAPPED_BIT) |
+            (apart ? flag<VmaAllocationCreateFlags>(VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT)
+                   : 0U),
         .usage = VMA_MEMORY_USAGE_AUTO,
         .requiredFlags = flag<VkMemoryPropertyFlags>(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) |
                          flag<VkMemoryPropertyFlags>(VK_MEMORY_PROPERTY_HOST_COHERENT_BIT),
     };
     VmaAllocationInfo found{};
-    const VkResult result = fbe::gpu::allocated([&] {
+    const VkResult result = fbe::gpu::allocated_past_uploads([&] {
         return vmaCreateBuffer(gpu.allocator, &info, &allocation, &made.buffer, &made.memory,
                                &found);
     });
@@ -126,6 +134,82 @@ bool make_host_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool reading,
 
 /// How many writes there have been.
 std::uint64_t writes = 0;
+
+/// Gives the frame another block of staging, its uploads so far submitted first if they've enough,
+/// and the GPU waited for if there'd be too much; with no room, what staging there is freed for
+/// it, and then a small one. False, with fbe_error's why, if there's none to be had.
+bool add_staging() {
+    using fbe::gpu::staging_block;
+    if (fbe::gpu::recording_frame().staging_bytes + staging_block > fbe::gpu::staging_batch) {
+        // If it can't be, they go with the frame, and there's more at once.
+        fbe::gpu::submit_uploads();
+    }
+    while (fbe::gpu::staging_held() + staging_block > fbe::gpu::most_staging &&
+           fbe::gpu::finish_uploads()) {}
+    if (fbe::gpu::lost()) {
+        return fbe::gpu::fail_lost();
+    }
+    fbe::gpu::frame_t& frame = fbe::gpu::recording_frame();
+    fbe::gpu::staging_t block = fbe::gpu::spare_staging();
+    if (block.buffer.buffer == VK_NULL_HANDLE) {
+        const bool said = fbe::gpu::said_no_room();
+        const auto make = [&block](VkDeviceSize size) {
+            // A whole block's memory is given back as it's freed; a small one fits where it can.
+            return make_host_buffer(size,
+                                    flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+                                    false, block.buffer, block.data, size == staging_block);
+        };
+        VkDeviceSize size = staging_block;
+        while (!make(size)) {
+            size /= 2;
+            if (size < least_staging) {
+                return false;
+            }
+        }
+        // Room was had, so what's said of it isn't why anything after fails.
+        if (!said) {
+            fbe::gpu::forget_no_room();
+        }
+    }
+    try {
+        frame.staging.push_back(block);
+    } catch (...) {
+        vmaDestroyBuffer(fbe::gpu::device()->allocator, block.buffer.buffer, block.buffer.memory);
+        throw;
+    }
+    frame.staging_used = 0;
+    frame.staging_bytes += block.buffer.size;
+    return true;
+}
+
+/// Copies `region` of `bytes` into `buffer` through staging, as many blocks of it as it takes, with
+/// no barriers; false, with fbe_error's why, if there's no more to be had, some of it maybe copied.
+bool copy_staged(const fbe::gpu::buffer_t& buffer, std::span<const std::byte> bytes,
+                 const VkBufferCopy& region) {
+    VkDeviceSize copied = 0;
+    while (copied < region.size) {
+        const fbe::gpu::frame_t& has = fbe::gpu::recording_frame();
+        if ((has.staging.empty() || has.staging_used == has.staging.back().buffer.size) &&
+            !add_staging()) {
+            return false;
+        }
+        fbe::gpu::frame_t& frame = fbe::gpu::recording_frame();
+        const fbe::gpu::staging_t& block = frame.staging.back();
+        const VkDeviceSize size =
+            std::min(region.size - copied, block.buffer.size - frame.staging_used);
+        std::memcpy(block.data + frame.staging_used, bytes.data() + region.srcOffset + copied,
+                    size);
+        const VkBufferCopy piece{
+            .srcOffset = frame.staging_used,
+            .dstOffset = region.dstOffset + copied,
+            .size = size,
+        };
+        vkCmdCopyBuffer(frame.uploads, block.buffer.buffer, buffer.buffer, 1, &piece);
+        frame.staging_used += size;
+        copied += size;
+    }
+    return true;
+}
 
 } // namespace
 
@@ -153,7 +237,8 @@ buffer_t make_buffer(VkDeviceSize size, VkBufferUsageFlags usage) {
     };
     const VmaAllocationCreateInfo allocation{ .usage = VMA_MEMORY_USAGE_AUTO };
     buffer_t made{ .size = size, .usage = usage };
-    const VkResult result = allocated([&] {
+    // What the buffers before it went through is in its way on a GPU that shares the CPU's memory.
+    const VkResult result = allocated_past_uploads([&] {
         return vmaCreateBuffer(gpu->allocator, &info, &allocation, &made.buffer, &made.memory,
                                nullptr);
     });
@@ -202,50 +287,50 @@ bool write_buffer_regions(const buffer_t& buffer, std::span<const std::byte> byt
         return fail(std::format("{} bytes in {} regions is nothing to write", bytes.size(),
                                 regions.size()));
     }
-    VkBuffer from = VK_NULL_HANDLE;
-    VkDeviceSize from_offset = 0;
-    if (bytes.size() <= most_in_ring) {
+    if (lost()) {
+        return fail_lost();
+    }
+    frame_t& frame = recording_frame();
+    if (frame.ring_uploads + bytes.size() > most_in_ring) {
+        buffer_barrier(upload_commands(), buffer.buffer, readers, 0, transfer, transfer_write);
+        // Ended in the frame's uploads now, which may be others than those it began in, however
+        // much of it was copied.
+        const auto end = [&] {
+            buffer_barrier(upload_commands(), buffer.buffer, transfer, transfer_write, readers,
+                           reads);
+        };
+        bool copied = false;
+        try {
+            copied = std::ranges::all_of(regions, [&](const VkBufferCopy& region) {
+                return copy_staged(buffer, bytes, region);
+            });
+        } catch (...) {
+            end();
+            throw;
+        }
+        end();
+        if (!copied) {
+            return false;
+        }
+    } else {
         const slice_t slice = frame_memory(bytes.size(), 4);
         if (slice.data == nullptr) {
             return false;
         }
+        frame.ring_uploads += bytes.size();
         std::memcpy(slice.data, bytes.data(), bytes.size());
-        from = slice.buffer;
-        from_offset = slice.offset;
-    } else {
-        buffer_t staging{};
-        std::byte* mapped = nullptr;
-        if (!make_host_buffer(bytes.size(),
-                              flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT), false,
-                              staging, mapped) ||
-            mapped == nullptr) {
-            return false;
+        std::vector<VkBufferCopy> moved(regions.begin(), regions.end());
+        for (VkBufferCopy& region : moved) {
+            region.srcOffset += slice.offset;
         }
-        std::memcpy(mapped, bytes.data(), bytes.size());
-        try {
-            after_frame(
-                [staging] {
-                    vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
-                },
-                staging.size);
-        } catch (...) {
-            // Out of memory, before any command that names it.
-            vmaDestroyBuffer(device()->allocator, staging.buffer, staging.memory);
-            throw;
-        }
-        from = staging.buffer;
+        VkCommandBuffer commands = upload_commands();
+        buffer_barrier(commands, buffer.buffer, readers, 0, transfer, transfer_write);
+        vkCmdCopyBuffer(commands, slice.buffer, buffer.buffer,
+                        static_cast<std::uint32_t>(moved.size()), moved.data());
+        buffer_barrier(commands, buffer.buffer, transfer, transfer_write, readers, reads);
     }
     ++writes;
     count_upload(bytes.size());
-    std::vector<VkBufferCopy> moved(regions.begin(), regions.end());
-    for (VkBufferCopy& region : moved) {
-        region.srcOffset += from_offset;
-    }
-    VkCommandBuffer commands = upload_commands();
-    buffer_barrier(commands, buffer.buffer, readers, 0, transfer, transfer_write);
-    vkCmdCopyBuffer(commands, from, buffer.buffer, static_cast<std::uint32_t>(moved.size()),
-                    moved.data());
-    buffer_barrier(commands, buffer.buffer, transfer, transfer_write, readers, reads);
     return true;
 }
 
