@@ -55,11 +55,18 @@ def named_in(data, folders):
     return sorted(found)
 
 
-def is_fbs_own(name):
-    """Whether it's one of the source files, or their folders, that fb up to 1.5.4 names."""
-    slashed = name.replace("\\", "/")
-    return re.search(r"/(build|assets)(/|$)", slashed) is None or \
-        re.search(r"\.fb(:\d+)*$", slashed) is not None
+def is_fbs_own(name, game):
+    """Whether it's one of the source files, or their folders, that fb up to 1.5.4 names: any .fb file,
+    or what's at a line of it, a project.toml, or a folder, but nothing in the build/ or assets/ of the game in `game`. Only what's
+    after the game's folder says that, as the game may itself be in a folder named build."""
+    slashed = re.sub(r"[\\/]+", "/", name)
+    if re.search(r"\.fb(:\d|$)", slashed):
+        return True
+    folder = game.as_posix()
+    if (slashed.lower() + "/").startswith(folder.lower() + "/") and \
+            re.match(r"/(build|assets)(/|$)", slashed[len(folder):]):
+        return False
+    return slashed.endswith("/project.toml") or re.search(r"[^/]\.[a-z]+$", slashed) is None
 
 
 def run(command, folder, environment=None, **more):
@@ -105,15 +112,25 @@ def main():
     check("the release builds", code == 0, said)
     if code != 0:
         return 1
+    # A Mac's debug info, for a debugger, which a maker keeps.
+    shutil.rmtree(shipped / (name + ".dSYM"), ignore_errors=True)
     built = game / "build" / (name + ".pak")
     shutil.copy(built, shipped)
+
+    # In a folder named build, as CI's are, what fb names is still told from what the game's build made.
+    for inside, fbs in (("", True), ("project.toml", True), ("main.fb", True), ("main.fb:3:4<game.A>.class", True),
+                        ("build/steps/release/out/res.fb", True), ("build", False),
+                        (f"build/{name}.pak", False), ("assets", False), ("assets/level.txt", False)):
+        path = pathlib.PurePosixPath("C:/maker/build/tests/game")
+        for spelled in (str(path / inside), str(path / inside).replace("/", "\\")):
+            check(f"{spelled} is {'' if fbs else 'not '}fb's own", is_fbs_own(spelled, path) == fbs)
 
     version = re.search(r"fb (\d+)\.(\d+)\.(\d+)", run([given.fb, "--version"], elsewhere)[1])
     names_sources = tuple(int(part) for part in version.groups()) <= (1, 5, 4)
     folders = [work, packages, pathlib.Path.home(), *given.folder]
     libraries = [pathlib.Path(library) for library in given.library
                  if not (shipped / pathlib.Path(library).name).exists()]
-    for file in sorted(shipped.iterdir()) + libraries:
+    for file in sorted(each for each in shipped.rglob("*") if each.is_file()) + libraries:
         looked_at = file
         if re.search(r"\.(dll|so|dylib)$", file.name):
             # A debug build's debug info names its sources, for a debugger; a release's has none.
@@ -122,7 +139,7 @@ def main():
             check(f"{file.name} is stripped", stripped.returncode == 0)
         named = named_in(looked_at.read_bytes(), folders)
         if file == program and names_sources:
-            named = [one for one in named if not is_fbs_own(one)]
+            named = [one for one in named if not is_fbs_own(one, game)]
         check(f"{file.name} names no folder it was made in", not named, "\n".join(named[:20]))
 
     # The first thing it reads of its files, whether or not there's a GPU to draw them with.
