@@ -8,6 +8,7 @@ Import std.ffi
 Import std.io
 Import std.os
 Import std.text
+Import std.text.encoding
 Import std.time
 Import "./c/fbe_assets"
 Import "./c/fbe_vfs"
@@ -442,8 +443,11 @@ Public Final Class Assets
 
     /// Mounts a release's files at res://: the pak `name`.pak beside the executable, or in a macOS
     /// bundle's Resources on macOS, the folder beside the executable's, or else, only for what
-    /// `fb run` runs, whose executable is elsewhere, the pak at `built`, where it was built, as a
-    /// game's module `res` from fbengine_tools' build step does. An executable built elsewhere with
+    /// `fb run` runs, whose executable is elsewhere, the one where it was built: `name`.pak in the
+    /// `build` of the package's folder, where fb says that, in FUTUREBLITZ_PACKAGE, or else the pak at
+    /// `built`. That's its path, or "pak:" and the 32 hex digits a build step's note of it has in the
+    /// user's cache folder, as a game's module `res` from fbengine_tools' build step says it, so a game
+    /// that ships has no folder of the PC it was built on. An executable built elsewhere with
     /// `fb build -o` needs its pak copied beside it each time, and never reads the one where it was
     /// built. None throws an IOError of NOT_FOUND that names them, and one that isn't a pak throws as
     /// MountPak does. With a `version`, the game's, a pak not stamped with it, by Cooker.CookFolder,
@@ -462,14 +466,14 @@ Public Final Class Assets
         Local resources = folder.Parent() / "Resources" / "{name}.pak"
         Local paks = [beside]
         If System.Platform == Platform.MACOS Then paks.Add(resources)
-        Local fromBuilt = built != "" && RunByFb()
-        If fromBuilt
-            If StalePak(beside, Path(built))
-                Print("warning: {beside} is older than {built}, as this game's been built again: " +
+        Local fromBuilt = RunByFb() ? BuiltPaks(name, built) : [] As Path[]
+        For pak In fromBuilt
+            If StalePak(beside, pak)
+                Print("warning: {beside} is older than {pak}, as this game's been built again: " +
                       "copy that one here")
             End If
-            paks.Add(Path(built))
-        End If
+            paks.Add(pak)
+        End For
         For pak In paks
             If File.Exists(pak)
                 Local mount = Try MountPak("res://", pak, key)
@@ -477,9 +481,33 @@ Public Final Class Assets
                 Return mount
             End If
         End For
-        Local tried = fromBuilt ? ", or {built}" : ""
+        Local tried = ""
+        For pak In fromBuilt
+            tried += ", or {pak}"
+        End For
         Throw IOError(IOErrorKind.NOT_FOUND, "there's no {beside} or {resources}{tried}",
                       beside.Text)
+    End Method
+
+    // Where the pak `name`.pak was built, for a program fb runs: in its package's build/, which fb
+    // after 1.5.4 says the folder of, or where `built` says, as MountRelease has it.
+    Static Method BuiltPaks(name: String, built: String): Path[]
+        Local paks: Path[] = []
+        Local package = Env.Get("FUTUREBLITZ_PACKAGE") ?? ""
+        If package != "" Then paks.Add(Path(package) / "build" / "{name}.pak")
+        Local noted = built.StartsWith("pak:") ? NotedPak(built.After("pak:") ?? "") : Path(built)
+        If built != "" && noted != Null && !paks.Contains(noted) Then paks.Add(noted)
+        Return paks
+    End Method
+
+    // The pak that a build step's note named `id` says, where fbengine_tools' GameBuild.Noted writes
+    // it, or Null with none, or for what isn't such a name.
+    Static Method NotedPak(id: String): Path?
+        Local cache = Folders.Cache
+        If cache == Null || id.Bytes.Count != 32 || Hex.Decode(id) == Null Then Return Null
+        Local said = Try? File.ReadText(Path(cache) / "fbengine" / "paks" / "{id}.txt")
+        If said == Null || said == "" Then Return Null
+        Return Path(said)
     End Method
 
     // Takes `pak`, mounted at res://, out again, and throws, unless it's stamped with `version`.

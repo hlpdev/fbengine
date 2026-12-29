@@ -17,6 +17,46 @@ Function OutOf(game: Path, mode: String): Path
     Return game / "build" / "steps" / "windows-x64" / mode / "game" / "out"
 End Function
 
+// What the build in `out` is called, which its module has in place of where its pak is.
+Function NameOf(out: Path): String Throws IOError => Try File.ReadText(out / "pak-name.txt")
+
+// A game's module has a name for its build, not its folder, the same each build, whose note says
+// where its pak is, to what fb runs and nothing else; one that's gone is written again, and one of a
+// pak that's gone goes.
+@Test
+Function AReleaseSaysWhereItsPakIsWithoutItsFolder() Throws IOError
+    Local cache = Folders.Cache
+    If cache == Null Then Skip("no cache folder here")
+    Local name = "fbengine-noted-game"
+    Local game = Try TempDir()
+    Try Dir.CreateAll(game.Path / "assets")
+    Try File.WriteText(game.Path / "assets" / "noted.txt", "noted")
+    Local out = OutOf(game.Path, "release")
+    Try GameBuild.Run(name, game.Path, out, "release")
+    Local called = Try NameOf(out)
+    Local note = Path(cache) / "fbengine" / "paks" / "{called}.txt"
+    Expect(called.Bytes.Count == 32)
+    Expect((Try File.ReadText(note)) == (game.Path / "build" / "{name}.pak").Text)
+    // This test is run by fb.
+    Try Assets.MountRelease(name, "pak:{called}")
+    Expect((Try Assets.ReadText("res://noted.txt")) == "noted")
+    Expect(Assets.Unmount("res://"))
+    Local missing = ExpectThrows<IOError>(Assets.MountRelease(name, "pak:../../{called}"))
+    Expect(missing?.Kind == IOErrorKind.NOT_FOUND)
+    Try File.Delete(note)
+    Try GameBuild.Run(name, game.Path, out, "release")
+    Expect((Try NameOf(out)) == called)
+    Expect(File.Exists(note))
+    // Another's build, once this game's gone.
+    Try? game.Close()
+    Local other = Try TempDir()
+    Defer Try? other.Close()
+    Try Dir.CreateAll(other.Path / "assets")
+    Try GameBuild.Run(name, other.Path, OutOf(other.Path, "release"), "release")
+    Expect(!File.Exists(note))
+    Expect((Try NameOf(OutOf(other.Path, "release"))) != called)
+End Function
+
 @Test
 Function ADebugBuildMountsItsFolder() Throws IOError
     Local game = Try TempDir()
@@ -44,7 +84,8 @@ Function AReleaseBuildCooksItsPakWhereTheExecutableGoes() Throws IOError
     Try GameBuild.Run("game", game.Path, out, "release")
     Local made = Try File.ReadText(out / "res.fb")
     Local pak = game.Path / "build" / "game.pak"
-    Expect(made.Contains("FbEngine.Assets.MountRelease(\"game\", \"{pak}\")"))
+    Expect(made.Contains("FbEngine.Assets.MountRelease(\"game\", \"pak:{Try NameOf(out)}\")"))
+    Expect(!made.Contains(game.Path.Text))
     Expect(!made.Contains("MountSource"))
     Expect(made.Contains("Public Const Wall = \"res://wall.png\""))
     Expect((Try Dir.Entries(out / "cook-cache")).Count == 1)
@@ -67,7 +108,7 @@ Function AReleaseIsStampedWithItsGamesVersion() Throws IOError
     Try GameBuild.Run("game", game.Path, out, "release")
     Local pak = game.Path / "build" / "game.pak"
     Expect((Try File.ReadText(out / "res.fb")).Contains(
-        "FbEngine.Assets.MountRelease(\"game\", \"{pak}\", \"1.2.3\")"))
+        "FbEngine.Assets.MountRelease(\"game\", \"pak:{Try NameOf(out)}\", \"1.2.3\")"))
     Try Assets.MountPak("res://stamped-game", pak)
     Defer Assets.Unmount("res://stamped-game")
     Expect((Try Assets.ReadText("res://stamped-game/{GAME_VERSION_FILE}")) == "1.2.3")
@@ -180,7 +221,7 @@ Function AGamesKeyEncryptsItsReleasesPak() Throws IOError
     Try GameBuild.Run("game", game.Path, out, "release")
     Local pak = game.Path / "build" / "game.pak"
     Expect((Try File.ReadText(out / "res.fb")).Contains(
-        "FbEngine.Assets.MountRelease(\"game\", \"{pak}\", \"\", [0x00, 0x01, 0x02, "))
+        "FbEngine.Assets.MountRelease(\"game\", \"pak:{Try NameOf(out)}\", \"\", [0x00, 0x01, 0x02, "))
     Expect((Try File.ReadText(out / "res.fb")).Contains(", 0x1f] As UInt8[])"))
     Local bytes = Hex.Encode(Try File.ReadBytes(pak))
     Expect(bytes.StartsWith(Hex.Encode("FBEPAK".Bytes)))

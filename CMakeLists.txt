@@ -49,6 +49,7 @@ if(MSVC)
 endif()
 
 include(FetchContent)
+include(cmake/source_names.cmake)
 include(cmake/warnings.cmake)
 include(cmake/native.cmake)
 include(cmake/sdl.cmake)

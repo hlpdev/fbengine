@@ -2423,6 +2423,23 @@ if(FBENGINE_FB_TESTS)
                        ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;${fbengine_vulkan_environment}"
                        PASS_REGULAR_EXPRESSION
                        "\nlevel one\r?\nhero, cooked\r?\n${fbengine_game_red}$")
+  # As it ships: no file of it names a folder of the PC it was made on, and its pak's still found
+  # when fb runs it.
+  if(Python3_FOUND AND CMAKE_STRIP)
+    add_test(NAME tools.game.shipped_paths
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shipped_paths.py"
+                     --fb "${FBENGINE_FB}" --game "${fbengine_game_source}"
+                     --packages "${PROJECT_SOURCE_DIR}/packages"
+                     --work "${CMAKE_CURRENT_BINARY_DIR}/shipped_paths" --strip "${CMAKE_STRIP}"
+                     --suffix "${CMAKE_EXECUTABLE_SUFFIX}" --folder "${PROJECT_BINARY_DIR}"
+                     --library "$<TARGET_FILE:fbengine_native>"
+                     --library "$<TARGET_FILE:fbengine_audio_native>"
+                     --library "$<TARGET_FILE:fbengine_physics_native>"
+                     --library "$<TARGET_FILE:fbengine_tools_native>"
+                     --library "$<TARGET_FILE:fbengine_video_native>")
+    set_tests_properties(tools.game.shipped_paths PROPERTIES TIMEOUT 600
+                         ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;${fbengine_vulkan_environment}")
+  endif()
   # One without its assets/, whose step fails, saying so.
   set(fbengine_game_bare "${CMAKE_CURRENT_BINARY_DIR}/cooked_game_bare")
   configure_file("${fbengine_game_source}/main.fb" "${fbengine_game_bare}/main.fb" COPYONLY)

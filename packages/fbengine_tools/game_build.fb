@@ -3,9 +3,11 @@
 
 Import std.collections
 Import std.core
+Import std.crypto
 Import std.data
 Import std.ffi
 Import std.io
+Import std.os
 Import std.text
 Import std.text.encoding
 Import std.time
@@ -17,6 +19,9 @@ Import "./references"
 
 // Where a game keeps its pak's key, beside its project.toml.
 Const KEY_FILE: String = "pak.key"
+
+// What a build's called, in the step's folder: 32 hex digits, made at random once and kept.
+Const NAME_FILE: String = "pak-name.txt"
 
 /// What a game's build step does, which `step/game.fb` runs, as its project.toml's `[build]` says.
 /// Its files are in `assets/`, beside its project.toml, and the step makes its module `res`, the
@@ -31,8 +36,9 @@ Const KEY_FILE: String = "pak.key"
 /// A debug build mounts `assets/` itself, watching it, so what changes there reloads as the game
 /// runs, but for its shaders, which each build compiles those of that have changed, so a game running
 /// reloads them when that build ends. A release build cooks it into `build/<name>.pak`, which a game ships beside its executable,
-/// or in a macOS bundle's Resources, and mounts that, or where it was built, for `fb run --release`,
-/// whose executable is elsewhere; one built with `fb build -o` needs its pak copied beside it. Each
+/// or in a macOS bundle's Resources, and mounts that, or the one in `build/`, for `fb run --release`,
+/// whose executable is elsewhere, and which finds it with nothing in the game that says where it was
+/// built; one built with `fb build -o` needs its pak copied beside it. Each
 /// file is cooked again only when it or its settings change, as
 /// the step keeps what it cooked. A new pak is written beside the old one and renamed over it, so a
 /// game running from build/ while it's built again, as `fb check` and `fb test` build it, goes on
@@ -96,8 +102,9 @@ Public Final Class GameBuild
             End If
             Local stamped = version != "" || key.Count > 0 ? ", \"{Literal(version)}\"" : ""
             If key.Count > 0 Then stamped += ", {KeyLiteral(key)}"
+            // Not the pak's path, which has the folders of whoever builds it, and ships.
             mount = "Try FbEngine.Assets.MountRelease(\"{Literal(name)}\", " +
-                    "\"{Literal(pak.Text)}\"{stamped})"
+                    "\"pak:{Try Noted(pak, out)}\"{stamped})"
         End If
         Try Dir.CreateAll(out)
         // A debug build reads assets/ as it is, but for its shaders, which only ever run compiled:
@@ -110,6 +117,42 @@ Public Final Class GameBuild
             End If
         End If
         Try File.WriteText(out / "res.fb", Try References.OfGame(assets, mount))
+    End Method
+
+    // The name of the build in `out`, the same each time, having noted under it, in the user's cache
+    // folder, that its pak is at `pak`. The program has the name, and Assets.MountRelease reads the
+    // note, only for what fb runs, whose executable is elsewhere: fb up to 1.5.4 doesn't say where its
+    // package is. The name's random, as one made of the path could be guessed back to it. A user with
+    // no cache folder, or one that can't be written, has no note, and builds what ships all the same.
+    Static Method Noted(pak: Path, out: Path): String Throws IOError
+        Local kept = out / NAME_FILE
+        Local name = File.Exists(kept) ? Try File.ReadText(kept) : ""
+        If name.Bytes.Count != 32 || Hex.Decode(name) == Null
+            name = Hex.Encode(SecureRandom.Bytes(16))
+            Try File.WriteText(kept, name)
+        End If
+        Local cache = Folders.Cache
+        If cache == Null Then Return name
+        Local notes = Path(cache) / "fbengine" / "paks"
+        Local note = notes / "{name}.txt"
+        // One that's gone is written again.
+        Print("fb:rerun-if-changed={note}")
+        Try
+            Try Dir.CreateAll(notes)
+            If !File.Exists(note) || (Try File.ReadText(note)) != pak.Text
+                Try File.WriteText(note, pak.Text)
+            End If
+            // Those of paks that are gone, as a build that's cleaned has another name.
+            For entry In Try Dir.Entries(notes)
+                If entry.Name().EndsWith(".txt") &&
+                   !File.Exists(Path(Try File.ReadText(entry.Path)))
+                    Try File.Delete(entry.Path)
+                End If
+            End For
+        Catch error As IOError
+            Print("note: {error.Message}")
+        End Try
+        Return name
     End Method
 
     // The version the project.toml in `folder` says of its [project], read as TOML, or "" with

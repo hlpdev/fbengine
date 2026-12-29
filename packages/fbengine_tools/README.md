@@ -54,8 +54,9 @@ Print(Try Assets.ReadText(Res.Readme))
 A debug build's `Mount` mounts `assets/` at res://, and watches it, so what changes reloads as the
 game runs. A release build's cooks `assets/` into `build/<name>.pak`, which the game ships beside
 its executable, or in a macOS bundle's Resources, each file again only when it or its settings
-change; `fb build -o` needs that pak copied beside what it builds, each time. What's hidden, its
-name starting with '.', and Windows' Thumbs.db and desktop.ini, are left out.
+change; `fb build -o` needs that pak copied beside what it builds, each time. The module
+this writes doesn't say which folder a release was built in. What's hidden, its name starting with
+'.', and Windows' Thumbs.db and desktop.ini, are left out.
 
 A game with a `pak.key` beside its project.toml, 64 hex digits, has its release's pak encrypted
 with that key, not a zip: renamed, it opens in no archiver, its names and files are unread without

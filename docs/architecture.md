@@ -414,7 +414,11 @@ good modern engine on its own. Every structural choice is checked against both.
   each build the step writes its module `res`, the typed references to them, with a `Mount`: a
   debug build mounts `assets/` and watches it for hot reload, and a release cooks it into
   `build/<name>.pak`, each file again only when it or its settings change, and mounts the pak
-  beside the executable or in a macOS bundle's Resources. The cooker's written paks are stored
+  beside the executable or in a macOS bundle's Resources. The game has no folder of the PC it's
+  built on: for `fb run --release`, whose executable is elsewhere, the pak is in the `build/` of the
+  package fb says in FUTUREBLITZ_PACKAGE, or, as fb up to 1.5.4 doesn't, where a note in the user's
+  cache folder says, by the random name the step gave the build. Both are read only for what fb runs.
+  The native libraries name their sources without their folders (cmake/source_names.cmake). The cooker's written paks are stored
   zips, a file at a time, with Zip64 where sizes or counts need it. Names starting with '.' aren't
   in a folder mount, a pak, or the references, and Thumbs.db and desktop.ini aren't in the last
   two.

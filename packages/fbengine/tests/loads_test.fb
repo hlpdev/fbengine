@@ -301,6 +301,31 @@ Function AReleasesPakIsBesideTheExecutableOrInItsBundle() Throws IOError
     Expect(Assets.Unmount("res://"))
 End Function
 
+// fb after 1.5.4 says where the package it runs is, whose build/ has its pak, before what the program
+// says; and for what fb doesn't run, that's not looked at, as anything can set it.
+@Test
+Function AReleasesPakIsInThePackageFbRuns() Throws IOError
+    Local name = "fbengine-test-package"
+    Local folder = Try TempDir()
+    Defer Try? folder.Close()
+    Try Dir.CreateAll(folder.Path / "build")
+    Local writer = ZipWriter()
+    writer.Add("package.txt", "package".Bytes, ZipMethod.STORE)
+    Try File.WriteBytes(folder.Path / "build" / "{name}.pak", Try writer.Finish())
+    Local run = Env.Get("FUTUREBLITZ_RUN")
+    Local package = Env.Get("FUTUREBLITZ_PACKAGE")
+    Defer If run != Null Then Env.Set("FUTUREBLITZ_RUN", run) Else Env.Unset("FUTUREBLITZ_RUN")
+    Defer If package != Null Then Env.Set("FUTUREBLITZ_PACKAGE",
+                                          package) Else Env.Unset("FUTUREBLITZ_PACKAGE")
+    Env.Set("FUTUREBLITZ_PACKAGE", folder.Path.Text)
+    Env.Set("FUTUREBLITZ_RUN", "1")
+    Try Assets.MountRelease(name, (folder.Path / "older.pak").Text)
+    Expect((Try Assets.ReadText("res://package.txt")) == "package")
+    Expect(Assets.Unmount("res://"))
+    Env.Unset("FUTUREBLITZ_RUN")
+    Expect(ExpectThrows<IOError>(Assets.MountRelease(name))?.Kind == IOErrorKind.NOT_FOUND)
+End Function
+
 @Test
 Function OnlyWhatFbRunsIsRunByFb()
     // fb's own word: this test is run by it, and without that word, nothing is.
