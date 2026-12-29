@@ -37,14 +37,14 @@ struct buffer_t {
     VkDeviceAddress address = 0;
 };
 
-/// One frame in flight: its commands, uploads first, what says the GPU's done with them, and what
-/// waits for that to be freed.
 /// A block of host-visible memory that buffers' uploads copy from, where the CPU writes it.
 struct staging_t {
     buffer_t buffer;
     std::byte* data = nullptr;
 };
 
+/// One frame in flight: its commands, uploads first, what says the GPU's done with them, and what
+/// waits for that to be freed.
 struct frame_t {
     VkCommandPool pool = VK_NULL_HANDLE;
     /// Copies into textures and buffers, submitted before the frame's own commands, so a draw
