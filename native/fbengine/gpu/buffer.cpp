@@ -11,7 +11,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <format>
 #include <span>
@@ -34,6 +36,9 @@ constexpr VkDeviceSize least_staging = VkDeviceSize{ 1 } << 20U;
 
 /// How many buffers have been made, on the GPU and the CPU's alike.
 std::uint64_t buffers_made_count = 0;
+
+/// What frame_memory gives of in place of the ring, if anything.
+fbe::gpu::unread_frame_memory_t* unread = nullptr;
 
 /// What every buffer and ring can be read as.
 constexpr auto readable = flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) |
@@ -211,6 +216,67 @@ bool copy_staged(const fbe::gpu::buffer_t& buffer, std::span<const std::byte> by
     return true;
 }
 
+/// Gives every frame in flight whose ring holds less than `size` one that does, so the frames after
+/// `frame`, the one that's recorded, don't each grow theirs as they first need to, mid-draw. A ring
+/// that's too small goes once the GPU's done with its frame, as what the frame's given out of it so
+/// far is still read. False, with fbe_error's why, if there's no memory for one.
+bool grow_rings(fbe::gpu::frame_t& frame, VkDeviceSize size) {
+    for (fbe::gpu::frame_t& each : fbe::gpu::device()->frames) {
+        if (each.ring.size >= size) {
+            continue;
+        }
+        fbe::gpu::buffer_t ring{};
+        std::byte* mapped = nullptr;
+        if (!make_host_buffer(
+                size,
+                readable | flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) |
+                    flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
+                false, ring, mapped)) {
+            return false;
+        }
+        if (each.ring.buffer != VK_NULL_HANDLE) {
+            try {
+                auto free = [old = each.ring] {
+                    vmaDestroyBuffer(fbe::gpu::device()->allocator, old.buffer, old.memory);
+                };
+                if (&each == &frame) {
+                    fbe::gpu::after_frame(std::move(free), each.ring.size);
+                } else {
+                    each.garbage.emplace_back(std::move(free));
+                }
+            } catch (...) {
+                // Out of memory, so the frame keeps the ring it has.
+                vmaDestroyBuffer(fbe::gpu::device()->allocator, ring.buffer, ring.memory);
+                throw;
+            }
+        }
+        ring.address = address_of(ring.buffer);
+        each.ring = ring;
+        each.ring_data = mapped;
+        each.ring_used = 0;
+    }
+    return true;
+}
+
+/// `size` bytes of the frame's ring, as frame_memory gives them.
+fbe::gpu::slice_t ring_memory(VkDeviceSize size, VkDeviceSize alignment) {
+    fbe::gpu::frame_t& frame = fbe::gpu::recording_frame();
+    VkDeviceSize start = (frame.ring_used + alignment - 1) & ~(alignment - 1);
+    if (start + size > frame.ring.size) {
+        if (!grow_rings(frame, std::max({ least_ring, frame.ring.size * 2, size + alignment }))) {
+            return {};
+        }
+        start = 0;
+    }
+    frame.ring_used = start + size;
+    return {
+        .buffer = frame.ring.buffer,
+        .offset = start,
+        .address = frame.ring.address + start,
+        .data = frame.ring_data + start,
+    };
+}
+
 } // namespace
 
 namespace fbe::gpu {
@@ -313,7 +379,7 @@ bool write_buffer_regions(const buffer_t& buffer, std::span<const std::byte> byt
             return false;
         }
     } else {
-        const slice_t slice = frame_memory(bytes.size(), 4);
+        const slice_t slice = ring_memory(bytes.size(), 4);
         if (slice.data == nullptr) {
             return false;
         }
@@ -401,56 +467,45 @@ slice_t frame_memory(VkDeviceSize size, VkDeviceSize alignment) {
         fail_lost();
         return {};
     }
-    frame_t& frame = recording_frame();
-    const VkDeviceSize start = (frame.ring_used + alignment - 1) & ~(alignment - 1);
-    if (frame.ring.buffer == VK_NULL_HANDLE || start + size > frame.ring.size) {
-        // Every frame in flight's ring grows with it, so the frames after don't each grow theirs
-        // as they first need to, mid-draw. A ring that's too small goes once the GPU's done with
-        // its frame, as what the frame's given out of it so far is still read.
-        const VkDeviceSize grown = std::max({ least_ring, frame.ring.size * 2, size + alignment });
-        for (frame_t& each : device()->frames) {
-            if (&each != &frame && each.ring.size >= grown) {
-                continue;
-            }
-            buffer_t ring{};
-            std::byte* mapped = nullptr;
-            if (!make_host_buffer(
-                    grown,
-                    readable | flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) |
-                        flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT),
-                    false, ring, mapped)) {
-                return {};
-            }
-            if (each.ring.buffer != VK_NULL_HANDLE) {
-                try {
-                    auto free = [old = each.ring] {
-                        vmaDestroyBuffer(device()->allocator, old.buffer, old.memory);
-                    };
-                    if (&each == &frame) {
-                        after_frame(std::move(free), each.ring.size);
-                    } else {
-                        each.garbage.emplace_back(std::move(free));
-                    }
-                } catch (...) {
-                    // Out of memory, so the frame keeps the ring it has.
-                    vmaDestroyBuffer(device()->allocator, ring.buffer, ring.memory);
-                    throw;
-                }
-            }
-            ring.address = address_of(ring.buffer);
-            each.ring = ring;
-            each.ring_data = mapped;
-        }
-        frame.ring_used = 0;
-        return frame_memory(size, alignment);
-    }
-    frame.ring_used = start + size;
-    return {
-        .buffer = frame.ring.buffer,
-        .offset = start,
-        .address = frame.ring.address + start,
-        .data = frame.ring_data + start,
+    return unread != nullptr ? unread->give(size, alignment) : ring_memory(size, alignment);
+}
+
+unread_frame_memory_t::unread_frame_memory_t() {
+    unread = this;
+}
+
+unread_frame_memory_t::~unread_frame_memory_t() {
+    unread = nullptr;
+}
+
+slice_t unread_frame_memory_t::give(VkDeviceSize size, VkDeviceSize alignment) {
+    // Where in the last block, whose own start may be at any address.
+    const auto aligned_in = [&](const std::vector<std::byte>& block) {
+        const auto start = reinterpret_cast<std::uintptr_t>(block.data());
+        return static_cast<std::size_t>(((start + m_used + alignment - 1) & ~(alignment - 1)) -
+                                        start);
     };
+    if (m_blocks.empty() || aligned_in(m_blocks.back()) + size > m_blocks.back().size()) {
+        // What's been given of the others stays where it is.
+        m_blocks.emplace_back(static_cast<std::size_t>(std::max(least_ring, size + alignment)));
+        m_used = 0;
+    }
+    std::vector<std::byte>& block = m_blocks.back();
+    const std::size_t start = aligned_in(block);
+    m_used = start + static_cast<std::size_t>(size);
+    m_given = ((m_given + alignment - 1) & ~(alignment - 1)) + size;
+    std::byte* data = block.data() + start;
+    return { .address = reinterpret_cast<std::uintptr_t>(data), .data = data };
+}
+
+bool reserve_frame_memory(VkDeviceSize size) {
+    if (device() == nullptr) {
+        return fail("the GPU hasn't started");
+    }
+    if (lost()) {
+        return fail_lost();
+    }
+    return grow_rings(recording_frame(), std::bit_ceil(std::max(least_ring, size)));
 }
 
 } // namespace fbe::gpu

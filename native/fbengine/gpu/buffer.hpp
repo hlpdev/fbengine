@@ -61,4 +61,37 @@ struct slice_t {
 /// needs. An empty slice, with fbe_error's why, if there's no memory for it.
 slice_t frame_memory(VkDeviceSize size, VkDeviceSize alignment);
 
+/// While there's one, frame_memory gives the CPU's own memory, in no buffer and at an address the
+/// GPU can't read, for what works out a frame's draws and draws none of them, as a camera's Prepare
+/// does: however many run in a frame, they take none of its ring but for what buffers they write.
+/// It's freed as this goes, so nothing that's given is kept, nor drawn with. One at a time.
+class unread_frame_memory_t {
+public:
+    unread_frame_memory_t();
+    ~unread_frame_memory_t();
+    unread_frame_memory_t(const unread_frame_memory_t&) = delete;
+    unread_frame_memory_t& operator=(const unread_frame_memory_t&) = delete;
+    unread_frame_memory_t(unread_frame_memory_t&&) = delete;
+    unread_frame_memory_t& operator=(unread_frame_memory_t&&) = delete;
+
+    /// How much of a ring what it's given would take.
+    [[nodiscard]] VkDeviceSize given() const {
+        return m_given;
+    }
+
+private:
+    friend slice_t frame_memory(VkDeviceSize size, VkDeviceSize alignment);
+
+    slice_t give(VkDeviceSize size, VkDeviceSize alignment);
+
+    std::vector<std::vector<std::byte>> m_blocks;
+    /// How much of the last block's given.
+    std::size_t m_used = 0;
+    VkDeviceSize m_given = 0;
+};
+
+/// Has each frame's ring hold `size` bytes at least, so a frame that needs that much makes none as
+/// it draws. False, with fbe_error's why, if there's no memory for it.
+bool reserve_frame_memory(VkDeviceSize size);
+
 } // namespace fbe::gpu

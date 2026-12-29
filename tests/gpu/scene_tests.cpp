@@ -7292,6 +7292,137 @@ TEST_CASE("a camera's prepare with no room frees what waits and goes on", "[gpu]
     CHECK(fbe_gpu_validation_errors() == 0);
 }
 
+namespace {
+
+/// A world of so many boxes that what one camera of it writes in the frame's ring, their draws, is
+/// more than a megabyte, and cameras each into a target of its own, looking at the wall of its
+/// color in front of it.
+struct cameras_t {
+    static constexpr int count = 24;
+    static constexpr int boxes = 6000;
+
+    scene_t scene;
+    std::vector<std::uint64_t> cameras;
+    std::vector<std::uint64_t> targets;
+
+    cameras_t() {
+        const std::uint64_t paint = unlit(1.0F, 1.0F, 1.0F);
+        const std::uint64_t box = fbe_mesh_geometry(wall(scene.world, 20.0F, 0.1F));
+        for (int at = 0; at < boxes; ++at) {
+            const std::uint64_t mesh = fbe_entity_create(scene.world, 0, FBE_ENTITY_MESH);
+            require(fbe_mesh_set_geometry(mesh, box));
+            require(fbe_mesh_set_material(mesh, paint));
+            const int row = at / 100;
+            // Behind every camera, which a Prepare takes all the same.
+            require(fbe_entity_set_position(mesh, static_cast<float>(at % 100), 0.0F,
+                                            20.0F + static_cast<float>(row), FBE_SPACE_WORLD));
+        }
+        fbe_material_release(paint);
+        for (int at = 0; at < count; ++at) {
+            const float x = static_cast<float>(at) * 50.0F;
+            const std::uint64_t shown = wall(scene.world, -3.0F, 10.0F, unlit_of(at));
+            require(fbe_entity_set_position(shown, x, 0.0F, -3.0F, FBE_SPACE_WORLD));
+            const std::uint64_t target =
+                fbe_texture_create_target(frame_size, frame_size, FBE_TEXTURE_RGBA8, 1, true);
+            require(target != 0);
+            const std::uint64_t camera = fbe_entity_create(scene.world, 0, FBE_ENTITY_CAMERA);
+            require(fbe_camera_set_target(camera, target));
+            require(fbe_entity_set_position(camera, x, 0.0F, 0.0F, FBE_SPACE_WORLD));
+            targets.push_back(target);
+            cameras.push_back(camera);
+        }
+    }
+
+    cameras_t(const cameras_t&) = delete;
+    cameras_t& operator=(const cameras_t&) = delete;
+    cameras_t(cameras_t&&) = delete;
+    cameras_t& operator=(cameras_t&&) = delete;
+
+    ~cameras_t() {
+        for (const std::uint64_t target : targets) {
+            fbe_texture_release(target);
+        }
+    }
+
+    static std::uint64_t unlit_of(int at) {
+        return unlit(at % 2 == 0 ? 1.0F : 0.0F, at % 3 == 0 ? 1.0F : 0.0F, 1.0F);
+    }
+
+    void prepare() const {
+        for (const std::uint64_t camera : cameras) {
+            require(fbe_render_prepare(camera));
+        }
+    }
+
+    /// Whether each camera's drawn what's in front of it.
+    [[nodiscard]] bool right() const {
+        for (int at = 0; at < count; ++at) {
+            const auto color = middle(scene_t::read(targets[static_cast<std::size_t>(at)]));
+            const auto byte = [](bool on) { return static_cast<std::uint8_t>(on ? 255 : 0); };
+            if (!near(color, { byte(at % 2 == 0), byte(at % 3 == 0), 255 })) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+} // namespace
+
+// Nothing's drawn of what a Prepare writes for a frame, so many in a row, with no Flip between, as
+// under a loading screen, take the ring of the largest, not of them all: a game's 22 doubled each
+// frame's to 128 MB, which it kept.
+TEST_CASE("many cameras prepared in a row take the ring of one", "[gpu][scene][frees]") {
+    const cameras_t many;
+    // What's sent once for them all, sent.
+    require(fbe_render_prepare(many.cameras.front()));
+    fbe_frame_flip(false);
+    fbe::tests::flip_till_freed();
+    const VkDeviceSize one = largest_ring();
+    const VkDeviceSize before = fbe::gpu::memory_taken().now;
+    fbe::gpu::forget_most_memory();
+    many.prepare();
+    CAPTURE(one >> 20U, largest_ring() >> 20U, before >> 20U, fbe::gpu::memory_taken().most >> 20U);
+    CHECK(one > VkDeviceSize{ 1 } << 20U);
+    CHECK(largest_ring() == one);
+    CHECK(fbe::gpu::memory_taken().most <= before + (VkDeviceSize{ 1 } << 20U));
+    // And one's draws have the room its Prepare said they'd need.
+    const std::uint64_t buffers = fbe::gpu::buffers_made();
+    require(fbe_render_camera(many.cameras.front(), 1.0F));
+    CHECK(fbe::gpu::buffers_made() == buffers);
+    fbe_frame_flip(false);
+    require(fbe_render_world(many.scene.world, 1.0F));
+    CHECK(many.right());
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
+// A Prepare amid a frame leaves what the frame's been given of its ring, and what's drawn of it, as
+// they were, whether or not it's the first to need a bigger one.
+TEST_CASE("cameras prepared amid a frame leave what it's drawn", "[gpu][scene]") {
+    const cameras_t many;
+    bool holds = false;
+    SECTION("its ring too small") {}
+    SECTION("its ring as big as they need") {
+        require(fbe_render_prepare(many.cameras.front()));
+        fbe_frame_flip(false);
+        holds = true;
+    }
+    const fbe::gpu::slice_t mine = fbe::gpu::frame_memory(4096, 16);
+    REQUIRE(mine.data != nullptr);
+    std::memset(mine.data, 0x5A, 4096);
+    require(fbe_render_world(many.scene.world, 1.0F));
+    const fbe::gpu::slice_t last = fbe::gpu::frame_memory(16, 16);
+    many.prepare();
+    CHECK(std::ranges::all_of(std::span(mine.data, 4096),
+                              [](std::byte one) { return one == std::byte{ 0x5A }; }));
+    // The next is right after what the frame had, or in a bigger ring.
+    const fbe::gpu::slice_t next = fbe::gpu::frame_memory(16, 16);
+    CHECK((next.buffer == last.buffer) == holds);
+    CHECK(next.offset == (holds ? last.offset + 16 : 0));
+    CHECK(many.right());
+    CHECK(fbe_gpu_validation_errors() == 0);
+}
+
 TEST_CASE("a camera prepared draws what it couldn't see with nothing more made", "[gpu][scene]") {
     const scene_t scene;
     // Behind the camera, and hidden: out of what a frame draws.

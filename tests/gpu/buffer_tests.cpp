@@ -326,6 +326,54 @@ TEST_CASE("the frame's ring gives aligned space, grows, and starts again each fr
     stop_gpu();
 }
 
+TEST_CASE("memory the GPU won't read takes none of the frame's ring", "[gpu]") {
+    start();
+    const fbe::gpu::slice_t before = fbe::gpu::frame_memory(16, 16);
+    fbe::gpu::buffer_t written =
+        fbe::gpu::make_buffer(64, flag<VkBufferUsageFlags>(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    REQUIRE(written.buffer != VK_NULL_HANDLE);
+    const std::uint64_t buffers = fbe::gpu::buffers_made();
+    const std::vector<std::byte> sent(64, std::byte{ 0x5A });
+    {
+        const fbe::gpu::unread_frame_memory_t unread;
+        const fbe::gpu::slice_t first = fbe::gpu::frame_memory(100, 16);
+        const fbe::gpu::slice_t second = fbe::gpu::frame_memory(100, 256);
+        REQUIRE(first.data != nullptr);
+        REQUIRE(second.data != nullptr);
+        CHECK(first.buffer == VK_NULL_HANDLE);
+        CHECK(first.address != 0);
+        CHECK(first.address % 16 == 0);
+        CHECK(second.address % 256 == 0);
+        CHECK(second.address >= first.address + 100);
+        CHECK(unread.given() == 356);
+        // More than a block of it holds, which leaves what's been given where it was.
+        std::memset(first.data, 1, 100);
+        const fbe::gpu::slice_t big = fbe::gpu::frame_memory(VkDeviceSize{ 3 } << 20U, 16);
+        REQUIRE(big.data != nullptr);
+        std::memset(big.data, 2, std::size_t{ 3 } << 20U);
+        CHECK(first.data[99] == std::byte{ 1 });
+        // What a buffer's written with, the GPU does read.
+        CHECK(fbe::gpu::write_buffer(written, 0, sent));
+        CHECK(fbe::gpu::buffers_made() == buffers);
+    }
+    const fbe::gpu::slice_t after = fbe::gpu::frame_memory(16, 16);
+    CHECK(after.buffer == before.buffer);
+    CHECK(after.offset == before.offset + 16 + 64);
+    // Every frame's ring holds what's asked for, made once.
+    REQUIRE(fbe::gpu::reserve_frame_memory(VkDeviceSize{ 3 } << 20U));
+    for (const fbe::gpu::frame_t& frame : fbe::gpu::device()->frames) {
+        CHECK(frame.ring.size == VkDeviceSize{ 4 } << 20U);
+    }
+    const std::uint64_t grown = fbe::gpu::buffers_made();
+    CHECK(fbe::gpu::reserve_frame_memory(VkDeviceSize{ 4 } << 20U));
+    CHECK(fbe::gpu::buffers_made() == grown);
+    // The ring that was too small is still what the write reads.
+    CHECK(fbe::gpu::read_buffer(written) == sent);
+    fbe::gpu::free_buffer(written);
+    CHECK(fbe_gpu_validation_errors() == 0);
+    stop_gpu();
+}
+
 namespace {
 
 /// `size` bytes, no two words of them alike.

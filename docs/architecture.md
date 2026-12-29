@@ -247,6 +247,10 @@ good modern engine on its own. Every structural choice is checked against both.
   adds are the old game's.
   A portability driver holds what it promises: on MoltenVK the bindless set is 1180 textures
   against 16384 elsewhere, and samplers take no LOD bias, which SetLodBias keeps and doesn't draw.
+  What a camera's Prepare works out for the frame's memory no draw reads, so it's the CPU's own, freed
+  as the Prepare ends (gpu::unread_frame_memory_t), and the rings are only made to hold as much, for
+  the camera's first draw: 22 cameras prepared with no Flip between take the ring of the largest,
+  where each frame's had grown to 128 MB in a game (2026-12-29).
 - **What it runs on** (the user, 2026-10-31): Vulkan 1.2 GPUs (2016 onward), Windows 10, Linux
   with glibc 2.28, macOS 13 on MoltenVK. **What it aims for** (the user, 2026-10-31): a scene of
   SCP:CB's scale in the high hundreds of fps, 500 or more at 1080p on the user's RTX 4080 and

@@ -1285,13 +1285,21 @@ namespace {
 
 /// Prepares a camera, as fbe_render_prepare does. It adds nothing to the frame's graph and holds
 /// nothing past its call but what it's sent, whole buffers a second run has already, so with no
-/// room it frees what waits and runs again, which a frame's own draw can't.
+/// room it frees what waits and runs again, which a frame's own draw can't. What it works out for
+/// the frame's ring no draw reads, so it's put elsewhere, and the ring only made to hold as much,
+/// as the camera's first draw needs: many in a row take the ring of the largest, not of them all.
 bool prepare_camera(std::uint32_t slot) {
     return gpu::with_room([slot] {
         prepare_running = true;
         bool prepared = false;
         try {
-            prepared = draw_camera(slot, 1.0F);
+            VkDeviceSize needed = 0;
+            {
+                const gpu::unread_frame_memory_t unread;
+                prepared = draw_camera(slot, 1.0F);
+                needed = unread.given();
+            }
+            prepared = prepared && gpu::reserve_frame_memory(needed);
         } catch (const std::bad_alloc&) {
             fail("out of memory");
         }
