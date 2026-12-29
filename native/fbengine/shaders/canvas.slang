@@ -9,6 +9,8 @@
 
 import bindless;
 
+#include "address.slang"
+
 struct Quad
 {
     float2 corners[4];
@@ -22,7 +24,7 @@ struct Quad
 
 struct Canvas
 {
-    Quad* quads;
+    At<Quad> quads;
     float2 scale;
     uint data;
 };

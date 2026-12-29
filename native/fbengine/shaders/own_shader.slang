@@ -40,7 +40,8 @@
 //
 // It reads only what's here. A texture of its own, or a global that isn't `static`, is something the
 // scene's pipelines don't bind, which CookShader refuses: parameters and a material's layers are how
-// a game gives it things.
+// a game gives it things. Nor has it pointers, which it's compiled a second time without
+// (address.slang).
 
 // A pixel of what a material draws, as a shader's given it.
 struct Surface
@@ -63,7 +64,7 @@ struct Surface
     // A parameter Material.SetParameter set, the last for an index past them.
     float4 parameter(uint index)
     {
-        return push.camera.materials[material].parameters[min(index, 7)];
+        return OF(push.camera).materials[material].parameters[min(index, 7)];
     }
 
     // Layer `index`'s texture, of those the material has, at a UV, as a layer's own UVs don't move
@@ -74,14 +75,14 @@ struct Surface
         {
             return float4(1.0, 1.0, 1.0, 1.0);
         }
-        const Layer layer = push.camera.materials[material].layers[index];
-        return sampleTextureBiased(layer.texture, layer.sampler, uv, push.camera.lodBias);
+        const Layer layer = OF(push.camera).materials[material].layers[index];
+        return sampleTextureBiased(layer.texture, layer.sampler, uv, OF(push.camera).lodBias);
     }
 
     // Where it is in the world.
     float3 world()
     {
-        const float4 rows[3] = push.camera.worldRows;
+        const float4 rows[3] = OF(push.camera).worldRows;
         return float3(dot(rows[0].xyz, place) + rows[0].w, dot(rows[1].xyz, place) + rows[1].w,
                       dot(rows[2].xyz, place) + rows[2].w);
     }
@@ -89,7 +90,7 @@ struct Surface
     // Its normal, in the world.
     float3 worldNormal()
     {
-        const float4 rows[3] = push.camera.worldRows;
+        const float4 rows[3] = OF(push.camera).worldRows;
         return float3(dot(rows[0].xyz, normal), dot(rows[1].xyz, normal), dot(rows[2].xyz, normal));
     }
 
@@ -116,6 +117,6 @@ struct MovingVertex
     // A parameter Material.SetParameter set, the last for an index past them.
     float4 parameter(uint index)
     {
-        return push.camera.materials[material].parameters[min(index, 7)];
+        return OF(push.camera).materials[material].parameters[min(index, 7)];
     }
 };

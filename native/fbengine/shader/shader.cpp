@@ -34,8 +34,9 @@ namespace fbe::shaders_own {
 
 namespace {
 
-/// What a cooked file starts with, then its version's length, in 4 bytes, its version, and its
-/// stamp.
+/// What a cooked file starts with, then its version's length, in 4 bytes, its version, its stamp,
+/// its SPIR-V's length, in 4 bytes, and that; and, to its end, unless it's a full-screen pass's,
+/// the SPIR-V compiled again with FBE_READS_UINTS, which gpu::shader_t's `uints` are.
 constexpr std::string_view magic = "FBESHADR";
 constexpr std::string_view stamp = FBE_SHADER_STAMP;
 
@@ -51,11 +52,14 @@ constexpr std::uint32_t op_decorate = 71;
 constexpr std::uint32_t decoration_binding = 33;
 constexpr std::uint32_t decoration_set = 34;
 constexpr std::uint32_t op_constant = 43;
+constexpr std::uint32_t op_type_int = 21;
 constexpr std::uint32_t op_type_float = 22;
 constexpr std::uint32_t op_type_image = 25;
 constexpr std::uint32_t op_type_array = 28;
 constexpr std::uint32_t op_type_runtime_array = 29;
 constexpr std::uint32_t op_type_pointer = 32;
+constexpr std::uint32_t op_type_forward_pointer = 39;
+constexpr std::uint32_t storage_physical_buffer = 5349;
 constexpr std::uint32_t op_variable = 59;
 constexpr std::uint32_t dim_2d = 1;
 constexpr std::uint32_t model_vertex = 0;
@@ -89,8 +93,15 @@ constexpr std::array<entry_t, 2> pass_entries{
     },
 };
 
-struct kept_code_t {
+/// A cooked file's SPIR-V, and what's compiled again of it, empty for a pass or if it has none.
+struct modules_t {
     std::vector<std::uint32_t> words;
+    std::vector<std::uint32_t> uints;
+    bool operator==(const modules_t&) const = default;
+};
+
+struct kept_code_t {
+    modules_t modules;
     std::string name;
     gpu::shader_t shader;
     bool refused = false;
@@ -267,7 +278,31 @@ bool binds_only_the_scene(std::span<const std::uint32_t> words) {
     return true;
 }
 
-/// A cooked file's SPIR-V, or nothing, with fbe_error saying why.
+/// Whether SPIR-V has no pointer into the memory an address is of but to a uint, as Intel's Windows
+/// driver needs it, which tools/check_spirv.py looks for in the engine's own.
+bool reads_only_uints(std::span<const std::uint32_t> words) {
+    std::size_t at = 5;
+    while (at < words.size()) {
+        const std::uint32_t count = words[at] >> 16U;
+        const std::uint32_t code = words[at] & 0xFFFFU;
+        if (count == 0 || count > words.size() - at) {
+            return false;
+        }
+        if (code == op_type_forward_pointer && count > 2 &&
+            words[at + 2] == storage_physical_buffer) {
+            return false;
+        }
+        if (code == op_type_pointer && count > 3 && words[at + 2] == storage_physical_buffer) {
+            const auto [made, made_words] = made_by(words, op_type_int, words[at + 3]);
+            if (made_words != 4 || words[made + 2] != 32 || words[made + 3] != 0) {
+                return false;
+            }
+        }
+        at += count;
+    }
+    return true;
+}
+
 /// Whether what's checked is validated too, as it is unless FBE_SPIRV_VALIDATION is 0, as the
 /// scene's tests have it, of the checks before it, whose SPIR-V is made by hand and isn't whole
 /// enough for the validator.
@@ -298,7 +333,54 @@ bool valid(std::span<const std::uint32_t> words) {
         std::format("the shader isn't valid SPIR-V, as SPIRV-Tools' validator says: {}", why));
 }
 
-std::optional<std::vector<std::uint32_t>> words_of(const std::uint8_t* bytes, std::int64_t size) {
+/// A module's bytes as SPIR-V's words, or nothing, with fbe_error saying why, if they aren't whole.
+std::optional<std::vector<std::uint32_t>> whole_words(std::span<const std::uint8_t> code) {
+    if (code.size() % sizeof(std::uint32_t) != 0 || code.size() < 5 * sizeof(std::uint32_t)) {
+        fail("the cooked shader's SPIR-V isn't whole");
+        return std::nullopt;
+    }
+    std::vector<std::uint32_t> words(code.size() / sizeof(std::uint32_t));
+    std::memcpy(words.data(), code.data(), code.size());
+    if (words[0] != spirv_magic) {
+        fail("the cooked shader's SPIR-V isn't SPIR-V");
+        return std::nullopt;
+    }
+    return words;
+}
+
+/// Whether a module has what the scene's pipelines draw by, or a pass's run by, and binds nothing
+/// they don't; false, with fbe_error's why, if not.
+bool fits_the_scene(std::span<const std::uint32_t> words, bool pass) {
+    for (const entry_t& entry :
+         pass ? std::span<const entry_t>(pass_entries) : std::span<const entry_t>(entries)) {
+        if (!has_entry(words, entry.name, entry.model)) {
+            return fail(std::format(
+                "the cooked shader's SPIR-V hasn't the scene's {}: cook it again", entry.name));
+        }
+    }
+    if (!binds_only_the_scene(words)) {
+        return fail(
+            "the shader has what fbengine's pipelines don't bind, a texture or a global that isn't "
+            "static, or more of the set's samplers or textures than it holds: it reads only what a "
+            "Surface and its material's parameters have");
+    }
+    return true;
+}
+
+/// `valid`, unless what's checked isn't validated.
+bool valid_uints(std::span<const std::uint32_t> words) {
+    return !validates() || valid(words);
+}
+
+/// Whether the GPU that's started is given `uints`.
+bool gives_uints() {
+    return gpu::device() != nullptr && gpu::device()->reads_uints;
+}
+
+/// A cooked file's modules, or nothing, with fbe_error saying why. The validator takes a tenth of a
+/// second over the second, which only one driver's given, so it's looked at if `both`, as it's
+/// cooked, or that driver has it now; else as it's first given it, by its shader_t's check_uints.
+std::optional<modules_t> modules_of(const std::uint8_t* bytes, std::int64_t size, bool both) {
     if (bytes == nullptr || size < 0) {
         fail("a shader's bytes are given");
         return std::nullopt;
@@ -332,50 +414,63 @@ std::optional<std::vector<std::uint32_t>> words_of(const std::uint8_t* bytes, st
         fail("the shader is cooked with other sources of fbengine's shaders: cook it again");
         return std::nullopt;
     }
-    const std::span<const std::uint8_t> code = rest.subspan(stamp.size());
-    if (code.size() % sizeof(std::uint32_t) != 0 || code.size() < 5 * sizeof(std::uint32_t)) {
-        fail("the cooked shader's SPIR-V isn't whole");
+    const std::span<const std::uint8_t> sized = rest.subspan(stamp.size());
+    if (sized.size() < sizeof(length)) {
+        fail("the cooked shader is cut short");
         return std::nullopt;
     }
-    std::vector<std::uint32_t> words(code.size() / sizeof(std::uint32_t));
-    std::memcpy(words.data(), code.data(), code.size());
-    if (words[0] != spirv_magic) {
-        fail("the cooked shader's SPIR-V isn't SPIR-V");
+    std::memcpy(&length, sized.data(), sizeof(length));
+    const std::span<const std::uint8_t> code = sized.subspan(sizeof(length));
+    if (length > code.size()) {
+        fail("the cooked shader is cut short");
         return std::nullopt;
     }
-    const bool pass = has_entry(words, pass_entries[1].name, pass_entries[1].model);
-    for (const entry_t& entry : std::span<const entry_t>(
-             pass ? std::span<const entry_t>(pass_entries) : std::span<const entry_t>(entries))) {
-        if (!has_entry(words, entry.name, entry.model)) {
-            fail(std::format("the cooked shader's SPIR-V hasn't the scene's {}: cook it again",
-                             entry.name));
+    auto words = whole_words(code.first(length));
+    if (!words) {
+        return std::nullopt;
+    }
+    const bool pass = has_entry(*words, pass_entries[1].name, pass_entries[1].model);
+    if (!fits_the_scene(*words, pass)) {
+        return std::nullopt;
+    }
+    modules_t modules{ .words = std::move(*words), .uints = {} };
+    if (length != code.size()) {
+        auto uints = whole_words(code.subspan(length));
+        if (!uints || !fits_the_scene(*uints, pass)) {
             return std::nullopt;
         }
-    }
-    if (!binds_only_the_scene(words)) {
-        fail(
-            "the shader has what fbengine's pipelines don't bind, a texture or a global that isn't "
-            "static, or more of the set's samplers or textures than it holds: it reads only what a "
-            "Surface and its material's parameters have");
+        if (!reads_only_uints(*uints)) {
+            fail("the shader reads memory through a pointer of its own, which crashes Intel's "
+                 "Windows driver: it reads only what a Surface and its material's parameters have");
+            return std::nullopt;
+        }
+        modules.uints = std::move(*uints);
+    } else if (!pass && gives_uints()) {
+        fail("the cooked shader has no module for Intel's Windows driver, which crashes compiling "
+             "the one it has: cook it again");
         return std::nullopt;
     }
-    // Once a code: words a shader has already were valid when it was made.
-    const bool kept = std::ranges::any_of(all().codes, [&words](const kept_code_t& other) {
-        return !other.free && other.words == words;
+    // Once a code: modules a shader has already were valid when it was made.
+    const bool kept = std::ranges::any_of(all().codes, [&modules](const kept_code_t& other) {
+        return !other.free && other.modules == modules;
     });
-    if (!kept && validates() && !valid(words)) {
+    if (!kept && validates() && !valid(modules.words)) {
         return std::nullopt;
     }
-    return words;
+    if ((both || (!kept && gives_uints())) && !modules.uints.empty() &&
+        !valid_uints(modules.uints)) {
+        return std::nullopt;
+    }
+    return modules;
 }
 
-/// The number of a checked file's words, kept unless they already are, or 0, with fbe_error saying
-/// why.
-std::uint32_t keep(std::vector<std::uint32_t> words, const char* name) {
+/// The number of a checked file's modules, kept unless they already are, or 0, with fbe_error
+/// saying why.
+std::uint32_t keep(modules_t modules, const char* name) {
     shaders_t& shaders = all();
     // One no shader has, waiting for its frames to be done, is had again.
-    const auto found = std::ranges::find_if(shaders.codes, [&words](const kept_code_t& kept) {
-        return !kept.free && kept.words == words;
+    const auto found = std::ranges::find_if(shaders.codes, [&modules](const kept_code_t& kept) {
+        return !kept.free && kept.modules == modules;
     });
     if (found != shaders.codes.end()) {
         return static_cast<std::uint32_t>(found - shaders.codes.begin()) + 1;
@@ -394,10 +489,16 @@ std::uint32_t keep(std::vector<std::uint32_t> words, const char* name) {
     const std::uint32_t code = shaders.free_codes.back();
     shaders.free_codes.pop_back();
     kept_code_t& kept = shaders.codes[code - 1];
-    kept.words = std::move(words);
+    kept.modules = std::move(modules);
     kept.name = std::move(named);
-    kept.shader = { .name = kept.name, .code = kept.words };
-    kept.pass = has_entry(kept.words, pass_entries[1].name, pass_entries[1].model);
+    kept.pass = has_entry(kept.modules.words, pass_entries[1].name, pass_entries[1].model);
+    kept.shader = {
+        .name = kept.name,
+        .code = kept.modules.words,
+        .uints = kept.modules.uints,
+        .needs_uints = !kept.pass,
+        .check_uints = gives_uints() ? nullptr : &valid_uints,
+    };
     kept.said_not_a_pass = false;
     kept.refused = false;
     kept.users = 0;
@@ -416,7 +517,7 @@ void forget(std::uint32_t code) {
             return;
         }
         gpu::forget_pipelines_of(&kept.shader);
-        kept.words = {};
+        kept.modules = {};
         kept.name = {};
         kept.shader = {};
         kept.free = true;
@@ -534,17 +635,17 @@ FBE_API const char* fbe_shader_stamp(void) {
 }
 
 FBE_API bool fbe_shader_check(const uint8_t* bytes, int64_t size) try {
-    return own::words_of(bytes, size).has_value();
+    return own::modules_of(bytes, size, true).has_value();
 } catch (const std::bad_alloc&) {
     return fail("out of memory");
 }
 
 FBE_API uint64_t fbe_shader_create(const uint8_t* bytes, int64_t size, const char* name) try {
-    auto words = own::words_of(bytes, size);
-    if (!words) {
+    auto modules = own::modules_of(bytes, size, false);
+    if (!modules) {
         return 0;
     }
-    const std::uint32_t code = own::keep(std::move(*words), name);
+    const std::uint32_t code = own::keep(std::move(*modules), name);
     if (code == 0) {
         return 0;
     }
@@ -601,11 +702,11 @@ FBE_API bool fbe_shader_replace(uint64_t shader, const uint8_t* bytes, int64_t s
     if (slot == none) {
         return false;
     }
-    auto words = own::words_of(bytes, size);
-    if (!words) {
+    auto modules = own::modules_of(bytes, size, false);
+    if (!modules) {
         return false;
     }
-    const std::uint32_t code = own::keep(std::move(*words), name);
+    const std::uint32_t code = own::keep(std::move(*modules), name);
     if (code == 0) {
         return false;
     }

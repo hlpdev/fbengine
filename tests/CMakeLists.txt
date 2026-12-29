@@ -113,7 +113,8 @@ target_compile_definitions(fbengine_gpu_tests PRIVATE
                            FBENGINE_GOLDEN_FAILURES="${PROJECT_BINARY_DIR}/golden-failures"
                            FBENGINE_GOLDEN_UPDATES="${PROJECT_BINARY_DIR}/golden-updates"
                            FBENGINE_TEST_SCRATCH="${PROJECT_BINARY_DIR}/test-scratch"
-                           FBENGINE_NATIVE="${PROJECT_SOURCE_DIR}/native/fbengine")
+                           FBENGINE_NATIVE="${PROJECT_SOURCE_DIR}/native/fbengine"
+                           FBENGINE_TEST_SHADERS="${CMAKE_CURRENT_SOURCE_DIR}/gpu/shaders")
 fbengine_set_warnings(fbengine_gpu_tests)
 fbengine_add_shaders(TARGETS fbengine_gpu_tests NAMESPACE fbe::test_shaders
                      HEADER test_shaders.hpp
@@ -121,10 +122,56 @@ fbengine_add_shaders(TARGETS fbengine_gpu_tests NAMESPACE fbe::test_shaders
                              gpu/shaders/shape.slang gpu/shaders/points.slang
                              gpu/shaders/spheres.slang gpu/shaders/poles.slang
                              gpu/shaders/game_shader.slang gpu/shaders/game_pass.slang
-                     INCLUDES gpu/shaders/own)
+                             gpu/shaders/layouts.slang gpu/shaders/canvas_layouts.slang
+                     UINTS game_shader INCLUDES gpu/shaders/own)
 catch_discover_tests(fbengine_gpu_tests TEST_PREFIX "gpu." ADD_TAGS_AS_LABELS
                      DL_PATHS "${fbengine_test_dll_paths}"
                      PROPERTIES TIMEOUT ${fbengine_gpu_timeout})
+
+# What's drawn with the modules made for Intel's Windows driver, which FBE_INTEL_SHADERS=1 gives any
+# GPU, is what's drawn with the others: 2D's golden images and 3D's; and a test or more of each thing
+# 3D reads through an address that those haven't, and of a game's own shader; each in a process of its
+# own. macOS never has them, nor are they looked at as Metal.
+if(NOT APPLE)
+  foreach(test IN ITEMS
+          "a canvas's shapes match their golden image" "2D sprites match their golden image"
+          "text matches its golden image"
+          "a target drawn with depth and multisampled matches its golden image"
+          "a lightmapped, fogged, lit room matches its golden image"
+          "a scene of PBR spheres matches its golden image" "a skinned arm matches its reference frames"
+          "a morphing ball matches its reference frames"
+          "an arm both morphed and skinned is morphed first"
+          "a point light's shadows fall on all six of its sides"
+          "a directional light's cascades end where its shadows do"
+          "a particle moves by its formula: velocity, gravity, and drag"
+          "a skin turns a surface's tangents" "an Instances' PBR is a mesh's, tangents and all"
+          "antialiasing over frames works by each camera, mirrored or of many"
+          "a parameter past the last is the last, and a layer it hasn't is white"
+          "a shader moves a vertex after its morph and its skin"
+          "a shader of its own reaches the prepass: what it moves, and what it cuts"
+          "a shader of its own draws an Instances, each moved in its own space")
+    # Catch2 takes a comma as an "or".
+    string(REPLACE "," "\\," named "${test}")
+    add_test(NAME "gpu.intel_shaders.${test}" COMMAND fbengine_gpu_tests "${named}")
+    set_tests_properties("gpu.intel_shaders.${test}" PROPERTIES
+                         LABELS "gpu" TIMEOUT ${fbengine_gpu_timeout}
+                         PASS_REGULAR_EXPRESSION "All tests passed [(][0-9]+ assertions? in 1 test case[)]"
+                         ENVIRONMENT "FBE_INTEL_SHADERS=1;SDL_VIDEO_DRIVER=offscreen;${fbengine_vulkan_environment}")
+    if(fbengine_test_dll_paths)
+      set_property(TEST "gpu.intel_shaders.${test}" PROPERTY ENVIRONMENT_MODIFICATION
+                   "PATH=path_list_prepend:${fbengine_test_dll_paths}")
+    endif()
+  endforeach()
+endif()
+
+# The engine's and the tests' shaders' SPIR-V, read for what a real GPU leaves undefined and lavapipe
+# forgives, and for what crashes Intel's Windows driver, as verify.py does.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME gpu.spirv COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/check_spirv.py"
+                                  "${PROJECT_BINARY_DIR}")
+  set_tests_properties(gpu.spirv PROPERTIES LABELS "gpu")
+endif()
 
 # Where Vulkan's looked for on macOS when the system's search doesn't find it.
 add_executable(fbengine_gpu_internal_tests gpu/loader_tests.cpp)
@@ -190,7 +237,7 @@ if(FBENGINE_FB_TESTS)
   file(GLOB fbengine_packages CONFIGURE_DEPENDS LIST_DIRECTORIES true
        "${PROJECT_SOURCE_DIR}/packages/*")
   set(fbengine_package_environment
-      "FBENGINE_FAKE_SLANGC=$<TARGET_FILE:fbengine_fake_slangc>;FBENGINE_WRONG_SLANGC=$<TARGET_FILE:fbengine_wrong_slangc>;FBENGINE_FAKE_SLANGC_LOG=${CMAKE_CURRENT_BINARY_DIR}/fake_slangc.log;FBENGINE_FAKE_SLANGC_SPV=${CMAKE_CURRENT_BINARY_DIR}/test_shaders/game_shader.spv;FBENGINE_SLANGC=${FBENGINE_SLANGC};FBENGINE_SLANG_ARCHIVE=${fbengine_slang_archive_file};SDL_VIDEO_DRIVER=offscreen;FBENGINE_TEST_FONTS=${harfbuzz_SOURCE_DIR}/test/api/fonts;FBENGINE_OWN_TEST_FONTS=${CMAKE_CURRENT_SOURCE_DIR}/fonts;FBENGINE_PACKAGES=${PROJECT_SOURCE_DIR}/packages")
+      "FBENGINE_FAKE_SLANGC=$<TARGET_FILE:fbengine_fake_slangc>;FBENGINE_WRONG_SLANGC=$<TARGET_FILE:fbengine_wrong_slangc>;FBENGINE_FAKE_SLANGC_LOG=${CMAKE_CURRENT_BINARY_DIR}/fake_slangc.log;FBENGINE_FAKE_SLANGC_SPV=${CMAKE_CURRENT_BINARY_DIR}/test_shaders/game_shader.spv;FBENGINE_FAKE_SLANGC_UINTS_SPV=${CMAKE_CURRENT_BINARY_DIR}/test_shaders/game_shader_uints.spv;FBENGINE_SLANGC=${FBENGINE_SLANGC};FBENGINE_SLANG_ARCHIVE=${fbengine_slang_archive_file};SDL_VIDEO_DRIVER=offscreen;FBENGINE_TEST_FONTS=${harfbuzz_SOURCE_DIR}/test/api/fonts;FBENGINE_OWN_TEST_FONTS=${CMAKE_CURRENT_SOURCE_DIR}/fonts;FBENGINE_PACKAGES=${PROJECT_SOURCE_DIR}/packages")
   foreach(package IN LISTS fbengine_packages)
     if(EXISTS "${package}/project.toml")
       cmake_path(GET package FILENAME name)

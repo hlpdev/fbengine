@@ -159,7 +159,9 @@ Public Final Class Cooker
     /// its `surface` has no color.
     ///
     /// It reads only those: a texture of its own, or a global that isn't `static`, which the scene's
-    /// pipelines don't bind, throws one of INVALID_DATA.
+    /// pipelines don't bind, throws one of INVALID_DATA; and so does a pointer of its own, or one of
+    /// the engine's read by itself, as it's compiled a second time for Intel's Windows driver, which
+    /// crashes compiling those.
     ///
     /// A full-screen pass, for Camera.AddPass, says `#define FBE_PASS` first and writes
     /// `float4 pass(float2 uv, float4 color, float depth)`, which gives each pixel of the camera's
@@ -203,27 +205,10 @@ Public Final Class Cooker
         Try File.WriteText(scratch.Path / "fbe_own.slang",
                            pass ? "#include \"pass.slang\"\n"
                                 : "#define FBE_OWN_SHADER\n#include \"scene.slang\"\n")
-        Local compiled = scratch.Path / "own.spv"
         Local depfile = scratch.Path / "own.d"
-        Local version = ""
-        Unsafe
-            version = fbe_cook_slang_version().ToString()
-        End Unsafe
-        Local command = Command(slangc)
-        For argument In [(scratch.Path / "fbe_own.slang").Text, "-target", "spirv", "-profile",
-                         "spirv_1_5", "-fvk-use-entrypoint-name", "-matrix-layout-column-major",
-                         "-O2", "-warnings-disable", "41012", "-I", scratch.Path.Text, "-I",
-                         from.Parent().Text, "-DFBENGINE_SLANG={version}", "-o", compiled.Text,
-                         "-depfile", depfile.Text]
-            command.Arg(argument)
-        End For
-        Local ran = Try command.Output()
-        Local said = SlangSaid(ran.ErrorText, scratch.Path)
-        If ran.Status.Code != 0 || !File.Exists(compiled)
-            Throw IOError(IOErrorKind.INVALID_DATA,
-                          "{from} doesn't compile: {Unwritten(said)}{said}", from.Text)
-        End If
-        If said.Trim() != "" Then PrintError("{from}: {said}")
+        Local compiled = Try Compiled(slangc, from, scratch.Path, "own.spv",
+                                      ["-depfile", depfile.Text])
+        If compiled.1 != "" Then PrintError("{from}: {compiled.1}")
         Local cooked: UInt8[] = []
         cooked.AddAll(SHADER_MAGIC.Bytes)
         Local engine = ToolsVersion().Bytes
@@ -232,7 +217,16 @@ Public Final Class Cooker
         End For
         cooked.AddAll(engine)
         cooked.AddAll(ShaderStamp().Bytes)
-        cooked.AddAll(Try File.ReadBytes(compiled))
+        For shift In [0, 8, 16, 24]
+            cooked.Add(((compiled.0.Count >> shift) & 0xFF) As UInt8)
+        End For
+        cooked.AddAll(compiled.0)
+        // Again for Intel's Windows driver, which crashes compiling the first (address.slang); but a
+        // pass, which it compiles as it is. Its warnings are the first's.
+        If !pass
+            cooked.AddAll((Try Compiled(slangc, from, scratch.Path, "own_uints.spv",
+                                        ["-DFBE_READS_UINTS"], " for Intel's Windows driver")).0)
+        End If
         Try Shader.Check(cooked, from.Text)
         Try File.WriteBytes(to, cooked)
         Local reads: Path[] = []
@@ -242,6 +236,35 @@ Public Final Class Cooker
             End For
         End If
         Return reads
+    End Method
+
+    // The SPIR-V of the game's shader `from`, whose fbe_own.slang is in `scratch`, compiled there as
+    // `name` with `more` arguments, and what Slang said of it; `what` says what it's for, if it
+    // doesn't compile.
+    Static Method Compiled(slangc: String, from: Path, scratch: Path, name: String, more: String[],
+                           what: String = ""): (UInt8[], String) Throws IOError
+        Local compiled = scratch / name
+        Local version = ""
+        Unsafe
+            version = fbe_cook_slang_version().ToString()
+        End Unsafe
+        Local command = Command(slangc)
+        For argument In [(scratch / "fbe_own.slang").Text, "-target", "spirv", "-profile",
+                         "spirv_1_5", "-fvk-use-entrypoint-name", "-matrix-layout-column-major",
+                         "-O2", "-warnings-disable", "41012", "-I", scratch.Text, "-I",
+                         from.Parent().Text, "-DFBENGINE_SLANG={version}", "-o", compiled.Text]
+            command.Arg(argument)
+        End For
+        For argument In more
+            command.Arg(argument)
+        End For
+        Local ran = Try command.Output()
+        Local said = SlangSaid(ran.ErrorText, scratch)
+        If ran.Status.Code != 0 || !File.Exists(compiled)
+            Throw IOError(IOErrorKind.INVALID_DATA,
+                          "{from} doesn't compile{what}: {Unwritten(said)}{said}", from.Text)
+        End If
+        Return (Try File.ReadBytes(compiled), said.Trim())
     End Method
 
     // Which of the files Slang says it read, `names`, are the game's, not the `scratch` folder's.

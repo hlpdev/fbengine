@@ -480,6 +480,30 @@ TEST_CASE("a GPU that lacks what fbengine needs says what it lacks", "[gpu]") {
     stop_gpu();
 }
 
+// Intel's Windows driver's modules hold addresses as 64-bit numbers, so a GPU given those that has
+// none doesn't start, saying so; and one that isn't given them needs none.
+TEST_CASE("a GPU given Intel's modules needs 64-bit integers in shaders", "[gpu]") {
+    REQUIRE(fbe_window_set_headless(true));
+    {
+        const fbe::tests::intel_shaders_t intel;
+        fbe::gpu::inject(fbe::gpu::fault_t::NO_INT64);
+        CHECK(!fbe_gpu_start());
+        const std::string why = fbe_error();
+        INFO(why);
+        CHECK(why.starts_with("no GPU has what fbengine needs: "));
+        CHECK(why.ends_with("64-bit integers in shaders"));
+        stop_gpu();
+        require(fbe_gpu_start());
+        CHECK(fbe::gpu::device()->reads_uints);
+        stop_gpu();
+    }
+    fbe::tests::set_variable("FBE_INTEL_SHADERS", "0");
+    fbe::gpu::inject(fbe::gpu::fault_t::NO_INT64);
+    require(fbe_gpu_start());
+    CHECK(!fbe::gpu::device()->reads_uints);
+    stop_gpu();
+}
+
 // The device asked for lacks it, once it's listed again as the GPU starts.
 TEST_CASE("a GPU asked for that lacks what fbengine needs says what it lacks", "[gpu]") {
     REQUIRE(fbe_window_set_headless(true));

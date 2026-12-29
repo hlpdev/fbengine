@@ -1,5 +1,6 @@
 # Embeds SPIR-V in C++, as `cmake -P` runs it for fbengine_add_shaders: a header declaring a
-# fbe::gpu::shader_t for each shader, in NAMESPACE, and the source that has their words.
+# fbe::gpu::shader_t for each shader, in NAMESPACE, and the source that has their words. One named
+# <name>_uints comes right after <name>, whose `uints` it is, not a shader_t of its own.
 #
 #   cmake -DHEADER=<.hpp> -DSOURCE=<.cpp> -DNAMESPACE=<ns> -DSHADERS=<name=path|...> -P embed_shaders.cmake
 
@@ -23,6 +24,10 @@ foreach(shader IN LISTS SHADERS)
   # SPIR-V's words are little-endian in the file, and C++'s literals big-endian on the page.
   string(REGEX REPLACE "(..)(..)(..)(..)" "0x\\4\\3\\2\\1, " code "${bytes}")
   string(APPEND words "constexpr std::uint32_t ${name}_code[] = { ${code}};\n")
+  if(name MATCHES "_uints$")
+    string(REGEX REPLACE " };\n$" ", ${name}_code, true };\n" definitions "${definitions}")
+    continue()
+  endif()
   string(APPEND declarations "extern const fbe::gpu::shader_t ${name};\n")
   string(APPEND definitions "const fbe::gpu::shader_t ${name}{ \"${name}\", ${name}_code };\n")
 endforeach()

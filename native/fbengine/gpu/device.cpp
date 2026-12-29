@@ -308,12 +308,34 @@ std::uint32_t queue_family(VkPhysicalDevice physical, VkSurfaceKHR surface) {
     return UINT32_MAX;
 }
 
+/// Whether `physical`'s shaders read memory as nothing but uints, as device_t::reads_uints says:
+/// if it's Intel's Windows driver, or for a test, whatever it is, if the environment's
+/// FBE_INTEL_SHADERS is 1.
+bool reads_uints(VkPhysicalDevice physical) {
+    // The C runtime's, as SDL's own copy is of when it was first asked, and a test sets it later.
+    const char* asked = SDL_getenv_unsafe("FBE_INTEL_SHADERS");
+    if (asked != nullptr && std::string_view(asked) == "1") {
+        return true;
+    }
+    VkPhysicalDeviceDriverProperties driver{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+        .driverID = VK_DRIVER_ID_MESA_LLVMPIPE,
+    };
+    VkPhysicalDeviceProperties2 properties{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &driver,
+    };
+    vkGetPhysicalDeviceProperties2(physical, &properties);
+    return driver.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+}
+
 /// What `physical` lacks of what fbengine needs, "" for nothing: Vulkan 1.2, swapchains, dynamic
 /// rendering, synchronization2, descriptor indexing for bindless textures, timeline semaphores,
-/// buffer device addresses, which shaders read buffers through, and a queue that draws (and
-/// presents to `surface`, if there is one).
+/// buffer device addresses, which shaders read buffers through, 64-bit integers in shaders if its
+/// shaders hold those as numbers, and a queue that draws (and presents to `surface`, if there is
+/// one). A test has it that there are no such integers with `no_int64`.
 std::string lacks_of(VkPhysicalDevice physical, const VkPhysicalDeviceProperties& properties,
-                     VkSurfaceKHR surface) {
+                     VkSurfaceKHR surface, bool no_int64) {
     if (properties.apiVersion < VK_API_VERSION_1_2) {
         return "Vulkan 1.2";
     }
@@ -366,6 +388,9 @@ std::string lacks_of(VkPhysicalDevice physical, const VkPhysicalDeviceProperties
     if (vulkan12.bufferDeviceAddress != VK_TRUE) {
         missing.emplace_back("buffer device addresses");
     }
+    if (reads_uints(physical) && (features.features.shaderInt64 != VK_TRUE || no_int64)) {
+        missing.emplace_back("64-bit integers in shaders");
+    }
     if (queue_family(physical, VK_NULL_HANDLE) == UINT32_MAX) {
         missing.emplace_back("a queue that draws");
     } else if (surface != VK_NULL_HANDLE && queue_family(physical, surface) == UINT32_MAX) {
@@ -400,10 +425,11 @@ bool list_devices(VkSurfaceKHR surface) {
     candidates.clear();
     // A test makes every device lack something, as a GPU from before Vulkan 1.3 might.
     const bool lacking = fbe::gpu::faulted(fbe::gpu::fault_t::LACKS);
+    const bool no_int64 = fbe::gpu::faulted(fbe::gpu::fault_t::NO_INT64);
     for (VkPhysicalDevice physical : physicals) {
         candidate_t candidate{ .physical = physical };
         vkGetPhysicalDeviceProperties(physical, &candidate.properties);
-        candidate.lacks = lacks_of(physical, candidate.properties, surface);
+        candidate.lacks = lacks_of(physical, candidate.properties, surface, no_int64);
         if (lacking) {
             candidate.lacks +=
                 candidate.lacks.empty() ? "dynamic rendering" : ", dynamic rendering";
@@ -532,8 +558,8 @@ bool make_device(const candidate_t& candidate, VkSurfaceKHR surface) {
         .timelineSemaphore = VK_TRUE,
         .bufferDeviceAddress = VK_TRUE,
     };
-    // Anisotropic filtering, wireframes, depth clamping, and files' compressed textures, where the
-    // device has them.
+    // Anisotropic filtering, wireframes, depth clamping, files' compressed textures, and 64-bit
+    // integers in shaders, where the device has them.
     const VkPhysicalDeviceFeatures2 features{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
         .pNext = &vulkan12,
@@ -543,6 +569,7 @@ bool make_device(const candidate_t& candidate, VkSurfaceKHR surface) {
             .samplerAnisotropy = supported.samplerAnisotropy,
             .textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR,
             .textureCompressionBC = supported.textureCompressionBC,
+            .shaderInt64 = supported.shaderInt64,
         },
     };
     const float priority = 1.0F;
@@ -576,6 +603,7 @@ bool make_device(const candidate_t& candidate, VkSurfaceKHR surface) {
     vkGetDeviceQueue(current.device, current.family, 0, &current.queue);
     current.wireframe = supported.fillModeNonSolid == VK_TRUE;
     current.depth_clamp = supported.depthClamp == VK_TRUE;
+    current.reads_uints = reads_uints(candidate.physical);
     current.max_anisotropy = supported.samplerAnisotropy == VK_TRUE
                                  ? candidate.properties.limits.maxSamplerAnisotropy
                                  : 0.0F;

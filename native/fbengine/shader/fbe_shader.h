@@ -6,8 +6,9 @@
 // is a family of pipelines as the scene's is. What's loaded is what that wrote: the engine's
 // version it was compiled for, a stamp of the sources it was compiled against, which are the only
 // ones its draws' layout is sure to be right for, and its SPIR-V, with the scene's seven entry
-// points, or a full-screen pass's two, and nothing bound that the scene's pipelines haven't. A
-// shader's code the GPU runs, so a pak's shaders are as trusted as the game.
+// points, or a full-screen pass's two, and nothing bound that the scene's pipelines haven't; and,
+// but for a pass, that SPIR-V compiled again for Intel's Windows driver, which crashes compiling
+// the first. A shader's code the GPU runs, so a pak's shaders are as trusted as the game.
 
 #include "../core/fbe_core.h"
 
@@ -20,7 +21,8 @@ FBE_API const char* fbe_shader_stamp(void);
 // Whether a cooked file's `size` bytes would load; false for what isn't one, what's cooked for
 // another version of the engine or other sources, SPIR-V without the scene's entry points, or with
 // what the scene's pipelines don't bind, more of the set's samplers, multisampled images, or
-// textures than it holds (32, 64, and 1024) among it, as fbe_error says. Nothing's kept.
+// textures than it holds (32, 64, and 1024) among it, as fbe_error says; or, on Intel's Windows
+// driver, once the GPU's started, one with no SPIR-V for it. Nothing's kept.
 FBE_API bool fbe_shader_check(const uint8_t* bytes, int64_t size);
 // A new shader of a cooked file's `size` bytes; 0 for what fbe_shader_check refuses, or more
 // different shaders than a game can have, 4095. `name` says which it is, where an error does. The

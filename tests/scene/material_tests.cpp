@@ -189,9 +189,11 @@ std::vector<std::uint32_t> good_spirv() {
     });
 }
 
-/// A cooked shader's bytes: for a version, and SPIR-V's words, of the sources it says.
+/// A cooked shader's bytes: for a version, and SPIR-V's words, of the sources it says; and `uints`,
+/// what's compiled for Intel's Windows driver, or none.
 std::vector<std::uint8_t> cooked(std::string_view version, const std::vector<std::uint32_t>& words,
-                                 std::string_view stamp = fbe_shader_stamp()) {
+                                 std::string_view stamp = fbe_shader_stamp(),
+                                 const std::vector<std::uint32_t>& uints = {}) {
     std::vector<std::uint8_t> bytes;
     const std::string_view magic = "FBESHADR";
     bytes.insert(bytes.end(), magic.begin(), magic.end());
@@ -200,11 +202,18 @@ std::vector<std::uint8_t> cooked(std::string_view version, const std::vector<std
     std::memcpy(bytes.data() + magic.size(), &length, sizeof(length));
     bytes.insert(bytes.end(), version.begin(), version.end());
     bytes.insert(bytes.end(), stamp.begin(), stamp.end());
-    const std::size_t at = bytes.size();
-    bytes.resize(at + (words.size() * sizeof(std::uint32_t)));
+    const auto add = [&bytes](const std::vector<std::uint32_t>& all) {
+        const std::size_t at = bytes.size();
+        bytes.resize(at + (all.size() * sizeof(std::uint32_t)));
+        if (!all.empty()) {
+            std::memcpy(bytes.data() + at, all.data(), all.size() * sizeof(std::uint32_t));
+        }
+    };
     if (!words.empty()) {
-        std::memcpy(bytes.data() + at, words.data(), words.size() * sizeof(std::uint32_t));
+        add({ static_cast<std::uint32_t>(words.size() * sizeof(std::uint32_t)) });
     }
+    add(words);
+    add(uints);
     return bytes;
 }
 
@@ -309,6 +318,62 @@ TEST_CASE("a shader's file is one cooked for this engine, with the scene's entry
     CHECK(shader_of(cooked(rambling, good_spirv())) == 0);
     CHECK(error_says("cooked for fbengine xxx"));
     CHECK(std::string_view(fbe_error()).size() < 200);
+}
+
+TEST_CASE("a shader's second module is whole, the scene's, and reads nothing but uints") {
+    const auto with = [](const std::vector<std::uint32_t>& uints) {
+        return shader_of(cooked(fbe_version(), good_spirv(), fbe_shader_stamp(), uints));
+    };
+    const std::uint64_t made = with(good_spirv());
+    CHECK(made != 0);
+    fbe_shader_release(made);
+    // None is what a pass has, and another driver needs none.
+    const std::uint64_t none = with({});
+    CHECK(none != 0);
+    fbe_shader_release(none);
+    CHECK(with({ 0x07230203, 0x00010500 }) == 0);
+    CHECK(error_says("isn't whole"));
+    CHECK(with({ 1, 0x00010500, 0, 1, 0 }) == 0);
+    CHECK(error_says("isn't SPIR-V"));
+    CHECK(with(spirv_of({ { 0, "vertexMain" } })) == 0);
+    CHECK(error_says("hasn't the scene's fragmentMain"));
+    // The first said to be longer than the file, and the file ending before it's said.
+    std::vector<std::uint8_t> long_first = cooked(fbe_version(), good_spirv());
+    const std::size_t said =
+        12 + std::string_view(fbe_version()).size() + std::string_view(fbe_shader_stamp()).size();
+    long_first[said + 3] = 127;
+    CHECK(shader_of(long_first) == 0);
+    CHECK(error_says("cut short"));
+    long_first.resize(said + 3);
+    CHECK(shader_of(long_first) == 0);
+    CHECK(error_says("cut short"));
+
+    // Pointers into memory: OpTypeInt 20 of 32 bits, unsigned; OpTypeStruct 21 of one; and
+    // OpTypePointer 22 to one of them, of PhysicalStorageBuffer, 5349, or Function, 7.
+    const auto pointing = [&](std::uint32_t storage, std::uint32_t to, std::uint32_t width,
+                              std::uint32_t is_signed) {
+        std::vector<std::uint32_t> words = good_spirv();
+        words.insert(words.end(), { (4U << 16U) | 21U, 20, width, is_signed });
+        words.insert(words.end(), { (3U << 16U) | 30U, 21, 20 });
+        words.insert(words.end(), { (4U << 16U) | 32U, 22, storage, to });
+        return with(words);
+    };
+    const std::uint64_t uints = pointing(5349, 20, 32, 0);
+    CHECK(uints != 0);
+    fbe_shader_release(uints);
+    const std::uint64_t own = pointing(7, 21, 32, 0);
+    CHECK(own != 0);
+    fbe_shader_release(own);
+    CHECK(pointing(5349, 21, 32, 0) == 0);
+    CHECK(error_says("through a pointer of its own"));
+    CHECK(error_says("Intel's Windows driver"));
+    CHECK(pointing(5349, 20, 32, 1) == 0);
+    CHECK(pointing(5349, 20, 64, 0) == 0);
+    // One said before it's made, as a struct that points to itself has: OpTypeForwardPointer.
+    std::vector<std::uint32_t> forward = good_spirv();
+    forward.insert(forward.end(), { (3U << 16U) | 39U, 22, 5349 });
+    CHECK(with(forward) == 0);
+    CHECK(error_says("through a pointer of its own"));
 }
 
 TEST_CASE("a shader binds only what the scene's pipelines have") {

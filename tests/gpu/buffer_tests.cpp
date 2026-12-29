@@ -4,18 +4,22 @@
 
 #include "gpu_testing.hpp"
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fbengine.h>
+#include <fstream>
 #include <gpu/buffer.hpp>
 #include <gpu/graph.hpp>
 #include <gpu/pipeline.hpp>
 #include <gpu/vulkan.hpp>
+#include <iterator>
 #include <span>
 #include <string>
+#include <string_view>
 #include <test_shaders.hpp>
 #include <vector>
 
@@ -186,6 +190,113 @@ TEST_CASE("draws read their corners through buffers' addresses and indices", "[g
     fbe::gpu::free_buffer(corners);
     fbe::gpu::free_buffer(order);
     fbe::gpu::free_buffer(right);
+    stop_gpu();
+}
+
+namespace {
+
+/// How many of a struct's words a row of a layouts shader has room for, which is more than any has.
+constexpr std::int32_t layout_words = 512;
+
+/// The rows a layouts shader draws, `rows` of them, whose memory's words are each a number of their
+/// own, floats that are all near 1.
+std::vector<std::uint8_t> layouts_drawn(const fbe::gpu::shader_t& shader, std::int32_t rows) {
+    std::vector<std::uint32_t> words(std::size_t{ layout_words } * 2);
+    for (std::size_t word = 0; word < words.size(); ++word) {
+        words[word] = 0x3F800000U + static_cast<std::uint32_t>(word);
+    }
+    const std::uint64_t target =
+        fbe_texture_create_target(layout_words, rows, FBE_TEXTURE_RGBA8, 1, false);
+    require(target != 0);
+    fbe::gpu::buffer_t memory = fbe::gpu::make_buffer(words.size() * sizeof(words[0]), storage);
+    REQUIRE(memory.buffer != VK_NULL_HANDLE);
+    require(fbe::gpu::write_buffer(memory, 0, std::as_bytes(std::span(words))));
+    VkPipeline pipeline = fbe::gpu::pipeline({
+        .shader = &shader,
+        .vertex = "layoutVertex",
+        .fragment = "layoutFragment",
+        .color = VK_FORMAT_R8G8B8A8_SRGB,
+    });
+    INFO(fbe_error());
+    REQUIRE(pipeline != VK_NULL_HANDLE);
+    require(fbe::gpu::add_pass({
+        .name = "layouts",
+        .colors = { {
+            .target = fbe::gpu::texture_resource(target),
+            .clear = true,
+        }, },
+        .record =
+            [&](VkCommandBuffer commands) {
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                const std::array<VkDeviceAddress, 2> constants{ memory.address, 0 };
+                vkCmdPushConstants(commands, fbe::gpu::pipeline_layout(),
+                                   flag<VkShaderStageFlags>(VK_SHADER_STAGE_ALL), 0,
+                                   sizeof(constants), constants.data());
+                vkCmdDraw(commands, 3, 1, 0, 0);
+            },
+    }));
+    std::vector<std::uint8_t> rgba(std::size_t{ layout_words } * static_cast<std::size_t>(rows) *
+                                   4);
+    require(fbe_texture_read(target, 0, rgba.data(), static_cast<std::int64_t>(rgba.size())));
+    fbe::gpu::free_buffer(memory);
+    fbe_texture_release(target);
+    return rgba;
+}
+
+/// Whether every word a row's struct has is the same by uints, by a pointer, and in memory; and
+/// that it has some, and fewer than the row has room for.
+void check_layout(const std::vector<std::uint8_t>& rgba, std::uint32_t row, std::string_view name) {
+    CAPTURE(row, name);
+    CHECK(pixel(rgba, layout_words, 0, row)[0] == 255);
+    CHECK(pixel(rgba, layout_words, layout_words - 1, row)[0] == 0);
+    for (std::uint32_t word = 0; word < layout_words; ++word) {
+        const std::array<std::uint8_t, 4> found = pixel(rgba, layout_words, word, row);
+        if (found[0] != 0) {
+            CAPTURE(word);
+            CHECK(found == std::array<std::uint8_t, 4>{ 255, 255, 255, 255 });
+        }
+    }
+}
+
+/// The names between `before` and the next '>' in one of the engine's or the tests' shaders.
+std::vector<std::string> named_in(const std::string& path, std::string_view before) {
+    std::ifstream file(path, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    REQUIRE(!text.empty());
+    std::vector<std::string> names;
+    for (std::size_t at = text.find(before); at != std::string::npos; at = text.find(before, at)) {
+        at += before.size();
+        const std::string name = text.substr(at, text.find('>', at) - at);
+        if (std::ranges::find(names, name) == names.end()) {
+            names.push_back(name);
+        }
+    }
+    return names;
+}
+
+} // namespace
+
+// Intel's Windows driver's modules read each struct as uints and put it together, by an order of
+// its members and no offsets: so each has to be laid out in memory in that order, with no space
+// the compiler's own layout has and that one hasn't, or the other way. Each is read both ways here,
+// and its words' order looked at, matrices, arrays of structs, and addresses among them.
+TEST_CASE("each struct a shader reads as uints is what's in memory", "[gpu]") {
+    start();
+    const std::vector<std::string> looked_at =
+        named_in(FBENGINE_TEST_SHADERS "/layouts.slang", "layoutOf<");
+    // Every one there's an address of in the scene's shader, so a new one's looked at too.
+    for (const std::string& name : named_in(FBENGINE_NATIVE "/shaders/scene.slang", "At<")) {
+        CAPTURE(name);
+        CHECK(std::ranges::find(looked_at, name) != looked_at.end());
+    }
+    REQUIRE(looked_at.size() == 17);
+    const std::vector<std::uint8_t> scenes =
+        layouts_drawn(fbe::test_shaders::layouts, static_cast<std::int32_t>(looked_at.size()));
+    for (std::uint32_t row = 0; row < looked_at.size(); ++row) {
+        check_layout(scenes, row, looked_at[row]);
+    }
+    check_layout(layouts_drawn(fbe::test_shaders::canvas_layouts, 1), 0, "Quad");
     stop_gpu();
 }
 

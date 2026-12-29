@@ -24,7 +24,8 @@ format by its bytes, not its name.
   `FBENGINE_SLANGC` names, or else the PATH's, or else the release's own, which the first shader
   compiled on a machine downloads from Slang's releases on GitHub, about 60 MB, checked by its
   SHA-256, into the user's cache folder (`fbengine/slang-2026.20`), for every later one. A game with
-  no shaders needs none.
+  no shaders needs none. Each is compiled twice, the second time for Intel's Windows driver, which
+  crashes compiling the first.
 - Every other file, sidecars and buffers too, goes in the pak as it is.
 
 A game names its build step, and keeps its files in `assets/`:

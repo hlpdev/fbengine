@@ -8,6 +8,7 @@
 #include <fbengine.h>
 #include <filesystem>
 #include <gpu/vulkan.hpp>
+#include <SDL3/SDL_stdinc.h>
 #include <string>
 
 #ifdef _WIN32
@@ -32,6 +33,29 @@ inline void set_variable(const char* name, const char* value) {
     REQUIRE(setenv(name, value, 1) == 0);
 #endif
 }
+
+/// The modules made for Intel's Windows driver, on whatever GPU starts while it lives, as
+/// FBE_INTEL_SHADERS=1 has it, and as it was from its end.
+class intel_shaders_t {
+public:
+    intel_shaders_t() {
+        set_variable("FBE_INTEL_SHADERS", "1");
+    }
+    intel_shaders_t(const intel_shaders_t&) = delete;
+    intel_shaders_t& operator=(const intel_shaders_t&) = delete;
+    intel_shaders_t(intel_shaders_t&&) = delete;
+    intel_shaders_t& operator=(intel_shaders_t&&) = delete;
+    ~intel_shaders_t() {
+        set_variable("FBE_INTEL_SHADERS", m_before.c_str());
+    }
+
+private:
+    static std::string set_before() {
+        const char* before = SDL_getenv_unsafe("FBE_INTEL_SHADERS");
+        return before != nullptr ? before : "0";
+    }
+    std::string m_before = set_before();
+};
 
 /// A file of the test's, gone as it's asked for: in the build's test-scratch folder,
 /// FBENGINE_TEST_SCRATCH, in one of this process's own, so two runs at once, of one build or

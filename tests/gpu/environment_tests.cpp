@@ -942,7 +942,7 @@ TEST_CASE("a bake whose frame fails is baked by the next", "[gpu]") {
     const std::vector<floats_t> undisturbed = all_of(bake_it());
     stop_gpu();
     for (const fbe::gpu::fault_t fault : { fbe::gpu::fault_t::SUBMIT, fbe::gpu::fault_t::VIEW }) {
-        INFO("fault " << static_cast<int>(fault));
+        INFO("fault " << int{ std::to_underlying(fault) });
         start();
         const std::int32_t textures = fbe_texture_count();
         const std::uint64_t environment = bake_it();

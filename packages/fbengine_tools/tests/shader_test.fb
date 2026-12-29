@@ -21,7 +21,7 @@ Function NoSlangc(): Bool => Env.Get("FBENGINE_SLANGC") == Null
 // The stand-ins ctest builds, each of which says a release, and notes each compile.
 Function NoFake(): Bool => Env.Get("FBENGINE_FAKE_SLANGC") == Null
 
-// How many compiles the stand-in's noted.
+// How many compiles the stand-in's noted, two for each shader: the second's for Intel's Windows driver.
 Function FakeCompiles(): Int Throws IOError
     Local log = Path(Env.Get("FBENGINE_FAKE_SLANGC_LOG") ?? "")
     If !File.Exists(log) Then Return 0
@@ -119,6 +119,77 @@ Function WhatTheScenesPipelinesDontBindIsRefused() Throws IOError
             Expect(e.Message.Contains("don't bind"))
         End Try
     End For
+    Expect(!File.Exists(folder.Path / "out"))
+End Function
+
+// How long a cooked file says its first SPIR-V is, and how much there is after that, for Intel's
+// Windows driver.
+Function ModulesOf(cooked: UInt8[]): (Int, Int)
+    Local stamp = Cooker.ShaderStamp().Bytes.Count
+    Local version = 0
+    For at = 0 Until 4
+        version |= (cooked[8 + at] As Int) << (8 * at)
+    End For
+    Local start = 12 + version + stamp
+    Local first = 0
+    For at = 0 Until 4
+        first |= (cooked[start + at] As Int) << (8 * at)
+    End For
+    Return (first, cooked.Count - start - 4 - first)
+End Function
+
+// A material's shader is compiled for Intel's Windows driver too; and a pass, which that compiles as
+// it is, isn't.
+@Test
+Function AShaderIsCookedForIntelsDriverToo() Throws IOError
+    If NoSlangc() Then Skip("no slangc here")
+    Local folder = Try TempDir()
+    Local from = folder.Path / "flat.slang"
+    Local to = folder.Path / "flat.cooked"
+    Try File.WriteText(from, FLAT)
+    Try Cooker.CookShader(from, to)
+    Local both = ModulesOf(Try File.ReadBytes(to))
+    Expect(both.0 > 100000)
+    Expect(both.1 > 100000)
+    Try File.WriteText(from,
+                       "#define FBE_PASS\nfloat4 pass(float2 uv, float4 color, float depth)\n" +
+                       "{{\n    return color;\n}}\n")
+    Try Cooker.CookShader(from, to)
+    Local one = ModulesOf(Try File.ReadBytes(to))
+    Expect(one.0 > 1000)
+    Expect(one.1 == 0)
+End Function
+
+// A pointer of a game's own, which that driver would crash compiling, stops the cook; and so does
+// reading the engine's by itself, which is a number there.
+@Test
+Function AShadersOwnPointersAreRefused() Throws IOError
+    If NoSlangc() Then Skip("no slangc here")
+    Local folder = Try TempDir()
+    Local from = folder.Path / "pointing.slang"
+    Try File.WriteText(from, "struct Own\n{{\n    float4 color;\n}};\n" +
+                       "float4 shade(Surface surface)\n{{\n" +
+                       "    const uint64_t at = uint64_t(surface.parameter(0).x);\n" +
+                       "    return ((Own*)at).color;\n}}\n")
+    Try
+        Try Cooker.CookShader(from, folder.Path / "out")
+        Expect(False)
+    Catch e As IOError
+        Expect(e.Kind == IOErrorKind.INVALID_DATA)
+        Expect(e.Message.Contains("pointing.slang"))
+        Expect(e.Message.Contains("through a pointer of its own"))
+        Expect(e.Message.Contains("Intel's Windows driver"))
+    End Try
+    Try File.WriteText(from, "float4 shade(Surface surface)\n{{\n" +
+                       "    return push.camera.fogColor;\n}}\n")
+    Try
+        Try Cooker.CookShader(from, folder.Path / "out")
+        Expect(False)
+    Catch e As IOError
+        Expect(e.Kind == IOErrorKind.INVALID_DATA)
+        Expect(e.Message.Contains("doesn't compile for Intel's Windows driver"))
+        Expect(e.Message.Contains("pointing.slang:3:"))
+    End Try
     Expect(!File.Exists(folder.Path / "out"))
 End Function
 
@@ -417,17 +488,17 @@ Function WhatsCookedIsKeptUntilItsShaderOrStampChange() Throws IOError
     Try File.WriteText(source.Path / "two.slang", FLAT + "// Another.\n")
     Local before = Try FakeCompiles()
     Expect((Try Cooker.CookShadersInto(source.Path, into, cache, fake)) == 2)
-    Expect((Try FakeCompiles()) == before + 2)
+    Expect((Try FakeCompiles()) == before + 4)
     Local at = (Try File.Metadata(into / "one.slang")).Modified
     // Anything else in the folder changing doesn't compile any, nor write what a game's watching.
     Try File.WriteText(source.Path / "notes.txt", "another asset")
     Expect((Try Cooker.CookShadersInto(source.Path, into, cache, fake)) == 2)
-    Expect((Try FakeCompiles()) == before + 2)
+    Expect((Try FakeCompiles()) == before + 4)
     Expect((Try File.Metadata(into / "one.slang")).Modified == at)
     // One changing compiles it alone.
     Try File.WriteText(source.Path / "two.slang", FLAT + "// Changed.\n")
     Expect((Try Cooker.CookShadersInto(source.Path, into, cache, fake)) == 2)
-    Expect((Try FakeCompiles()) == before + 3)
+    Expect((Try FakeCompiles()) == before + 6)
     Expect((Try File.Metadata(into / "one.slang")).Modified == at)
     // One gone goes from what's compiled, and from the cache; the folder stays.
     Try File.Delete(source.Path / "two.slang")
@@ -444,7 +515,7 @@ Function WhatsCookedIsKeptUntilItsShaderOrStampChange() Throws IOError
     Expect((Try FakeCompiles()) == count)
     Local other = Try Cooker.CookedShader(file, "one.slang", cache, scratch.Path, used, "stale",
                                           fake)
-    Expect((Try FakeCompiles()) == count + 1)
+    Expect((Try FakeCompiles()) == count + 2)
     Expect(same != other)
 End Function
 

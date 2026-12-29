@@ -31,8 +31,11 @@ using fbe::tests::stop_gpu;
 
 namespace {
 
-/// A file as CookShader makes of a game's, of `words`.
-std::vector<std::uint8_t> cooked_shader(std::span<const std::uint32_t> words) {
+/// A file as CookShader makes of a game's, of `words`, and of `uints`, the same shader for Intel's
+/// Windows driver, which a pass has none of.
+std::vector<std::uint8_t>
+cooked_shader(std::span<const std::uint32_t> words,
+              std::span<const std::uint32_t> uints = fbe::test_shaders::game_shader.uints) {
     const std::string_view magic = "FBESHADR";
     const std::string_view version = fbe_version();
     const std::string_view stamp = fbe_shader_stamp();
@@ -42,9 +45,15 @@ std::vector<std::uint8_t> cooked_shader(std::span<const std::uint32_t> words) {
     std::memcpy(bytes.data() + magic.size(), &length, sizeof(length));
     bytes.insert(bytes.end(), version.begin(), version.end());
     bytes.insert(bytes.end(), stamp.begin(), stamp.end());
+    const auto first = static_cast<std::uint32_t>(words.size_bytes());
     const std::size_t at = bytes.size();
-    bytes.resize(at + words.size_bytes());
-    std::memcpy(bytes.data() + at, words.data(), words.size_bytes());
+    bytes.resize(at + sizeof(first) + words.size_bytes() + uints.size_bytes());
+    std::memcpy(bytes.data() + at, &first, sizeof(first));
+    std::memcpy(bytes.data() + at + sizeof(first), words.data(), words.size_bytes());
+    if (!uints.empty()) {
+        std::memcpy(bytes.data() + at + sizeof(first) + words.size_bytes(), uints.data(),
+                    uints.size_bytes());
+    }
     return bytes;
 }
 

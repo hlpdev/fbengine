@@ -6078,8 +6078,11 @@ TEST_CASE("what casts goes as far as its morph, as what's drawn does", "[gpu][sc
 
 namespace {
 
-/// A file as CookShader makes of a game's, of `words`.
-std::vector<std::uint8_t> cooked_shader(std::span<const std::uint32_t> words) {
+/// A file as CookShader makes of a game's, of `words`, and of `uints`, the same shader for Intel's
+/// Windows driver, which a pass has none of.
+std::vector<std::uint8_t>
+cooked_shader(std::span<const std::uint32_t> words,
+              std::span<const std::uint32_t> uints = fbe::test_shaders::game_shader.uints) {
     const std::string_view magic = "FBESHADR";
     const std::string_view version = fbe_version();
     const std::string_view stamp = fbe_shader_stamp();
@@ -6089,9 +6092,15 @@ std::vector<std::uint8_t> cooked_shader(std::span<const std::uint32_t> words) {
     std::memcpy(bytes.data() + magic.size(), &length, sizeof(length));
     bytes.insert(bytes.end(), version.begin(), version.end());
     bytes.insert(bytes.end(), stamp.begin(), stamp.end());
+    const auto first = static_cast<std::uint32_t>(words.size_bytes());
     const std::size_t at = bytes.size();
-    bytes.resize(at + words.size_bytes());
-    std::memcpy(bytes.data() + at, words.data(), words.size_bytes());
+    bytes.resize(at + sizeof(first) + words.size_bytes() + uints.size_bytes());
+    std::memcpy(bytes.data() + at, &first, sizeof(first));
+    std::memcpy(bytes.data() + at + sizeof(first), words.data(), words.size_bytes());
+    if (!uints.empty()) {
+        std::memcpy(bytes.data() + at + sizeof(first) + words.size_bytes(), uints.data(),
+                    uints.size_bytes());
+    }
     return bytes;
 }
 
@@ -6397,8 +6406,9 @@ TEST_CASE("a game's shader's mutants are checked without reading past them",
           "[gpu][scene][stability]") {
     const unvalidated_t unvalidated;
     const int rounds = asked_for("FBE_FUZZ_ROUNDS", 2000);
-    const std::span<const std::uint32_t> seed = fbe::test_shaders::game_shader.code;
-    REQUIRE(seed.size() > 5);
+    const fbe::gpu::shader_t& whole = fbe::test_shaders::game_shader;
+    REQUIRE(whole.code.size() > 5);
+    REQUIRE(whole.uints.size() > 5);
     // Seeds that repeat, so what a run finds is found again.
     std::mt19937 random(20261106); // NOLINT(bugprone-random-generator-seed)
     const auto at = [&](std::size_t size) {
@@ -6407,6 +6417,9 @@ TEST_CASE("a game's shader's mutants are checked without reading past them",
     int taken = 0;
     for (int round = 0; round < rounds; ++round) {
         CAPTURE(round);
+        // Either module, the other whole.
+        const bool second = round % 2 == 1;
+        const std::span<const std::uint32_t> seed = second ? whole.uints : whole.code;
         std::vector<std::uint32_t> words(seed.begin(), seed.end());
         const int changes = std::uniform_int_distribution<int>(1, 3)(random);
         for (int change = 0; change < changes && words.size() > 5; ++change) {
@@ -6431,7 +6444,8 @@ TEST_CASE("a game's shader's mutants are checked without reading past them",
                 break;
             }
         }
-        const std::vector<std::uint8_t> bytes = cooked_shader(words);
+        const std::vector<std::uint8_t> bytes =
+            second ? cooked_shader(whole.code, words) : cooked_shader(words);
         if (fbe_shader_check(bytes.data(), static_cast<std::int64_t>(bytes.size()))) {
             ++taken;
         }
@@ -6568,6 +6582,84 @@ TEST_CASE("a pak's shader that isn't valid SPIR-V is refused with the validator'
                                         "validator says: ")
                            .size());
     CHECK(!fbe_shader_check(bytes.data(), static_cast<std::int64_t>(bytes.size())));
+}
+
+// On Intel's Windows driver, a shader cooked with nothing for it is refused as it's made, or, made
+// before the GPU started, as it's drawn, never given to the driver, which would crash; and a pass,
+// which has none, runs.
+TEST_CASE("a game's shader with no module for Intel's Windows driver is refused on it",
+          "[gpu][scene]") {
+    const fbe::tests::intel_shaders_t intel;
+    const std::vector<std::uint8_t> bytes = cooked_shader(fbe::test_shaders::game_shader.code, {});
+    const auto size = static_cast<std::int64_t>(bytes.size());
+    REQUIRE(!fbe_gpu_started());
+    const std::uint64_t shader = fbe_shader_create(bytes.data(), size, "res://older.slang");
+    REQUIRE(shader != 0);
+    const std::vector<std::uint8_t> pass = cooked_shader(fbe::test_shaders::game_pass.code, {});
+    const scene_t scene;
+    CHECK(!fbe_shader_check(bytes.data(), size));
+    CHECK(std::string_view(fbe_error()).contains("no module for Intel's Windows driver"));
+    CHECK(std::string_view(fbe_error()).contains("cook it again"));
+    CHECK(fbe_shader_create(bytes.data(), size, "res://older.slang") == 0);
+    CHECK(fbe_shader_check(pass.data(), static_cast<std::int64_t>(pass.size())));
+
+    const std::uint64_t material = unlit(0.0F, 1.0F, 0.0F);
+    require(fbe_material_set_shader(material, shader));
+    require(fbe_material_set_parameter(material, 2, 1.0F, 0.0F, 0.0F, 1.0F));
+    wall(scene.world, -3.0F, 1.0F, material);
+    CHECK(near(middle(scene.drawn()), { 0, 255, 0 }));
+    CHECK(std::string_view(fbe_error()).contains("res://older.slang"));
+    CHECK(std::string_view(fbe_error()).contains("no module for Intel's Windows driver"));
+    // And one with it draws by it.
+    const std::uint64_t whole = game_shader();
+    require(whole != 0);
+    require(fbe_material_set_shader(material, whole));
+    CHECK(near(middle(scene.drawn()), { 255, 0, 0 }));
+    CHECK(fbe_gpu_validation_errors() == 0);
+    fbe_shader_release(whole);
+    fbe_shader_release(shader);
+    fbe_material_release(material);
+}
+
+// What's made for Intel's Windows driver goes through SPIRV-Tools' validator before that driver has
+// it, but not as a game on another loads it, which would only wait: so one that isn't valid is
+// refused as it's cooked, or made there, or, made before the GPU started, as it's first drawn.
+TEST_CASE("a game's shader's module for Intel's Windows driver is validated before it has it",
+          "[gpu][scene]") {
+    std::vector<std::uint32_t> broken(fbe::test_shaders::game_shader.uints.begin(),
+                                      fbe::test_shaders::game_shader.uints.end());
+    // Its bound on its ids, which are more.
+    broken[3] = 2;
+    const std::vector<std::uint8_t> bytes =
+        cooked_shader(fbe::test_shaders::game_shader.code, broken);
+    const auto size = static_cast<std::int64_t>(bytes.size());
+    const auto refused_by_validator = [] {
+        return std::string_view(fbe_error()).contains("SPIRV-Tools' validator says");
+    };
+    const fbe::tests::intel_shaders_t intel;
+    REQUIRE(!fbe_gpu_started());
+    CHECK(!fbe_shader_check(bytes.data(), size));
+    CHECK(refused_by_validator());
+    const std::uint64_t shader = fbe_shader_create(bytes.data(), size, "res://broken.slang");
+    REQUIRE(shader != 0);
+    {
+        const scene_t scene;
+        const std::uint64_t material = unlit(0.0F, 1.0F, 0.0F);
+        require(fbe_material_set_shader(material, shader));
+        require(fbe_material_set_parameter(material, 2, 1.0F, 0.0F, 0.0F, 1.0F));
+        wall(scene.world, -3.0F, 1.0F, material);
+        CHECK(near(middle(scene.drawn()), { 0, 255, 0 }));
+        CHECK(refused_by_validator());
+        fbe_material_release(material);
+        // One of its own, not the code that's kept.
+        broken[2] = 0xFB02;
+        const std::vector<std::uint8_t> another =
+            cooked_shader(fbe::test_shaders::game_shader.code, broken);
+        CHECK(fbe_shader_create(another.data(), static_cast<std::int64_t>(another.size()),
+                                "res://another.slang") == 0);
+        CHECK(refused_by_validator());
+    }
+    fbe_shader_release(shader);
 }
 
 TEST_CASE("a shader no pipeline can be made of draws as the scene's own, and isn't tried again",
@@ -12118,7 +12210,7 @@ std::array<float, 10> graded_by(float by) {
 /// A material for fbe_camera_add_pass, of gpu/shaders/own/fbe_game_pass.slang, doing what `which`
 /// says by the x of its first parameter.
 std::uint64_t game_pass(float which = pass_inverts) {
-    const std::vector<std::uint8_t> bytes = cooked_shader(fbe::test_shaders::game_pass.code);
+    const std::vector<std::uint8_t> bytes = cooked_shader(fbe::test_shaders::game_pass.code, {});
     const std::uint64_t shader =
         fbe_shader_create(bytes.data(), static_cast<std::int64_t>(bytes.size()), "game_pass");
     require(shader != 0);
@@ -12223,7 +12315,7 @@ TEST_CASE("a camera holds its passes, and lets them go as it's freed", "[gpu][sc
 }
 
 TEST_CASE("a shader's path is its own, as the same bytes by another name are", "[gpu][scene]") {
-    const std::vector<std::uint8_t> bytes = cooked_shader(fbe::test_shaders::game_pass.code);
+    const std::vector<std::uint8_t> bytes = cooked_shader(fbe::test_shaders::game_pass.code, {});
     const std::uint64_t first =
         fbe_shader_create(bytes.data(), static_cast<std::int64_t>(bytes.size()), "res://a.slang");
     const std::uint64_t second =
@@ -12873,7 +12965,7 @@ TEST_CASE("a pass no pipeline can be made of says so once, and is left out", "[g
                                      fbe::test_shaders::game_pass.code.end());
     // Its generator's word, which nothing reads, so it's a code of its own.
     words[2] = 0xFB11;
-    const std::vector<std::uint8_t> bytes = cooked_shader(words);
+    const std::vector<std::uint8_t> bytes = cooked_shader(words, {});
     const std::uint64_t shader = fbe_shader_create(
         bytes.data(), static_cast<std::int64_t>(bytes.size()), "res://refused_pass.slang");
     REQUIRE(shader != 0);
@@ -12915,7 +13007,7 @@ TEST_CASE("a pass that can't be between two says so once, and is left out", "[gp
     // A bound on its ids one higher, so its code isn't the good one's, and still SPIR-V, as its
     // last pipeline's made.
     ++words.at(3);
-    const std::vector<std::uint8_t> bytes = cooked_shader(words);
+    const std::vector<std::uint8_t> bytes = cooked_shader(words, {});
     const std::uint64_t shader = fbe_shader_create(
         bytes.data(), static_cast<std::int64_t>(bytes.size()), "res://refused_between.slang");
     REQUIRE(shader != 0);
@@ -13879,7 +13971,7 @@ std::uint64_t tiny_shader_of(std::uint32_t generation) {
         std::memcpy(named.data(), name.data(), name.size());
         words.insert(words.end(), named.begin(), named.end());
     }
-    const std::vector<std::uint8_t> bytes = cooked_shader(words);
+    const std::vector<std::uint8_t> bytes = cooked_shader(words, words);
     return fbe_shader_create(bytes.data(), static_cast<std::int64_t>(bytes.size()), "tiny");
 }
 

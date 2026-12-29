@@ -241,9 +241,13 @@ std::vector<std::uint8_t> cooked(std::span<const entry_t> entries) {
     std::memcpy(bytes.data() + magic.size(), &length, sizeof(length));
     bytes.insert(bytes.end(), version.begin(), version.end());
     bytes.insert(bytes.end(), stamp.begin(), stamp.end());
+    // And again, as what's compiled for Intel's Windows driver is.
+    const auto size = static_cast<std::uint32_t>(words.size() * sizeof(std::uint32_t));
     const std::size_t at = bytes.size();
-    bytes.resize(at + (words.size() * sizeof(std::uint32_t)));
-    std::memcpy(bytes.data() + at, words.data(), words.size() * sizeof(std::uint32_t));
+    bytes.resize(at + sizeof(size) + (std::size_t{ size } * 2));
+    std::memcpy(bytes.data() + at, &size, sizeof(size));
+    std::memcpy(bytes.data() + at + sizeof(size), words.data(), size);
+    std::memcpy(bytes.data() + at + sizeof(size) + size, words.data(), size);
     return bytes;
 }
 

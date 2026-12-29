@@ -7,6 +7,11 @@ each built shader's SPIR-V, with no tool but this:
 - A float turned straight into what indexes memory. Clamping it first says nothing of a NaN, and
   turning a NaN into an integer gives anything, so it has to be sorted out by a branch or a select,
   or a read through a device pointer goes wherever that says.
+- In a module made for Intel's Windows driver, one named _uints, any pointer into the memory an
+  address is of but one to a uint. That driver crashes compiling the engine's other modules, and
+  what reads nothing but uints is all of 3D that's known to compile there, so a shader's edit that
+  adds a pointer brings the crash back. The modules it's never given have such pointers, or this has
+  stopped seeing them.
 
 It checks itself on each run against examples of each kind, so it can't pass by finding nothing.
 
@@ -18,9 +23,11 @@ import struct
 import sys
 
 OP_NAME = 5
+OP_TYPE_INT = 21
 OP_TYPE_ARRAY = 28
 OP_TYPE_RUNTIME_ARRAY = 29
 OP_TYPE_POINTER = 32
+OP_TYPE_FORWARD_POINTER = 39
 OP_CONSTANT_TRUE = 41
 OP_CONSTANT_FALSE = 42
 OP_CONSTANT = 43
@@ -42,6 +49,7 @@ OP_CONVERT_F_TO_S = 110
 OP_BITCAST = 124
 
 STORAGE_UNIFORM_CONSTANT = 0
+STORAGE_PHYSICAL_BUFFER = 5349
 DECORATION_NON_UNIFORM = 5300
 
 # What reads or asks about an image, whose first operand after its type and result is the image:
@@ -157,6 +165,22 @@ def problems_of(words):
     return problems, indexed
 
 
+def struct_pointers_of(words):
+    """Each pointer a module has into the memory an address is of but one to a uint, a line each."""
+    listed = list(instructions(words))
+    names = {operands[0]: name_in(operands) for opcode, operands in listed if opcode == OP_NAME}
+    uints = {operands[0] for opcode, operands in listed
+             if opcode == OP_TYPE_INT and operands[1] == 32 and operands[2] == 0}
+    found = []
+    for opcode, operands in listed:
+        if opcode == OP_TYPE_FORWARD_POINTER and operands[1] == STORAGE_PHYSICAL_BUFFER:
+            found.append(f"a pointer said before it's made ({operands[0]})")
+        elif (opcode == OP_TYPE_POINTER and operands[1] == STORAGE_PHYSICAL_BUFFER and
+              operands[2] not in uints):
+            found.append(f"a pointer to {names.get(operands[2], operands[2])}, not to a uint")
+    return found
+
+
 # The examples below, made here so what they're of stays beside what looks at them.
 def module(*body):
     words = [0x07230203, 0x00010500, 0, 100, 0]
@@ -206,9 +230,25 @@ EXAMPLES = (
 )
 
 
+TO_UINT = (OP_TYPE_POINTER, 40, STORAGE_PHYSICAL_BUFFER, 2)
+POINTER_EXAMPLES = (
+    ("a pointer to a uint", (UINT, TO_UINT), 0),
+    ("one to a float", (FLOAT, UINT, TO_UINT, (OP_TYPE_POINTER, 41, STORAGE_PHYSICAL_BUFFER, 1)), 1),
+    ("one to an int", ((OP_TYPE_INT, 42, 32, 1), (OP_TYPE_POINTER, 41, STORAGE_PHYSICAL_BUFFER, 42)), 1),
+    ("one to a struct", (UINT, (30, 43, 2), (OP_TYPE_POINTER, 41, STORAGE_PHYSICAL_BUFFER, 43)), 1),
+    ("one to a struct, not of that memory", (UINT, (30, 43, 2), (OP_TYPE_POINTER, 41, 7, 43)), 0),
+    ("one said before it's made", ((OP_TYPE_FORWARD_POINTER, 41, STORAGE_PHYSICAL_BUFFER),), 1),
+)
+
+
 def check_itself():
     """Whether what this looks for, it finds, and what's fine, it leaves."""
     fine = True
+    for name, body, wanted in POINTER_EXAMPLES:
+        found = struct_pointers_of(module(*body))
+        if len(found) != wanted:
+            print(f"check_spirv's own example, {name}: {len(found)} found, not {wanted}: {found}")
+            fine = False
     for name, body, wanted in EXAMPLES:
         found, _ = problems_of(module(*body))
         if len(found) != wanted:
@@ -227,16 +267,32 @@ def main():
     # And a game's shader and pass as CookShader compiles them, which the tests build, as check_msl.py
     # reads them.
     shaders = sorted((build / "native" / "fbengine" / "engine_shaders").glob("*.spv"))
-    shaders += sorted((build / "tests").rglob("game_shader.spv"))
+    shaders += sorted((build / "tests").rglob("game_shader*.spv"))
     shaders += sorted((build / "tests").rglob("game_pass.spv"))
     if not shaders:
         print(f"no shaders built in {sys.argv[1]}")
         return 1
     failed = False
     indexed = 0
+    # The modules made for Intel's Windows driver, by what each is made again of.
+    for_intel = {shader.stem.removesuffix("_uints") for shader in shaders
+                 if shader.stem.endswith("_uints")}
+    for name in ("canvas", "game_shader", "scene"):
+        if name not in for_intel:
+            print(f"no {name}_uints.spv, for Intel's Windows driver")
+            failed = True
     for shader in shaders:
         try:
-            found, count = problems_of(words_of(shader.read_bytes()))
+            words = words_of(shader.read_bytes())
+            found, count = problems_of(words)
+            pointers = struct_pointers_of(words)
+            if shader.stem.endswith("_uints"):
+                if pointers:
+                    some = "; ".join(pointers[:4]) + ("; ..." if len(pointers) > 4 else "")
+                    found.append(f"{len(pointers)} pointers Intel's Windows driver crashes "
+                                 f"compiling: {some}")
+            elif shader.stem in for_intel and not pointers:
+                found.append("no pointer to a struct: this has stopped seeing them")
         except ValueError as error:
             print(f"{shader.name}: {error}")
             failed = True

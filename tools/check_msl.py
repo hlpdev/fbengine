@@ -146,6 +146,8 @@ def main():
     build = pathlib.Path(sys.argv[1])
     # A game's shader too, whose draws read through the same addresses.
     shaders = sorted((build / "native").rglob("*.spv")) + sorted((build / "tests").rglob("game_shader.spv"))
+    # But what's made for Intel's Windows driver, which a Mac's never given.
+    shaders = [shader for shader in shaders if not shader.stem.endswith("_uints")]
     # And a game's full-screen pass, whose passFragment reads through its own address.
     shaders += sorted((build / "tests").rglob("game_pass.spv"))
     for shader in shaders:

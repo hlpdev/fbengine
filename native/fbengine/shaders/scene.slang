@@ -15,6 +15,8 @@
 import bindless;
 import pbr;
 
+#include "address.slang"
+
 // A pipeline's constants, render/draw.cpp's desc_of's order: its FBE_SHADING_; its FBE_BLEND_;
 // whether it has an alpha cutoff, takes vertex colors, and is two-sided; its FBE_FOG_; how many
 // layers it has, each layer's FBE_LAYER_ in four bits from the lowest, and each layer's UV set in
@@ -107,7 +109,7 @@ struct Particle
 // whether those wait for whole steps, and whether each is rolled the way it moves in the view.
 struct Emitter
 {
-    Particle* records;
+    At<Particle> records;
     float gravity[3];
     float drag;
     float colorStart[4];
@@ -189,14 +191,14 @@ struct Draw
     float4x4 toView;
     float4 normals[3];
     float4 color;
-    Vertex* vertices;
-    Joints* joints;
-    float4x4* palette;
-    Tangent* tangents;
-    TargetVertex* targets;
-    DrawnTarget* drawnTargets;
-    Emitter* emitter;
-    Instance* instances;
+    At<Vertex> vertices;
+    At<Joints> joints;
+    At<float4x4> palette;
+    At<Tangent> tangents;
+    At<TargetVertex> targets;
+    At<DrawnTarget> drawnTargets;
+    At<Emitter> emitter;
+    At<Instance> instances;
     uint material;
     uint lightFirst;
     uint lightCount;
@@ -211,55 +213,55 @@ struct Draw
 // makes one access chain through the draw's address and this one, which SPIRV-Cross, as MoltenVK runs
 // it, writes as Metal that doesn't compile, adding the two indices.
 [noinline]
-Instance instanceAt(Instance* instances, uint index)
+Instance instanceAt(At<Instance> instances, uint index)
 {
     return instances[index];
 }
 
 [noinline]
-Emitter emitterOf(Emitter* emitter)
+Emitter emitterOf(At<Emitter> emitter)
 {
     return emitter[0];
 }
 
 [noinline]
-Particle particleAt(Particle* records, uint index)
+Particle particleAt(At<Particle> records, uint index)
 {
     return records[index];
 }
 
 [noinline]
-Vertex vertexAt(Vertex* vertices, uint index)
+Vertex vertexAt(At<Vertex> vertices, uint index)
 {
     return vertices[index];
 }
 
 [noinline]
-Joints jointsAt(Joints* joints, uint index)
+Joints jointsAt(At<Joints> joints, uint index)
 {
     return joints[index];
 }
 
 [noinline]
-float4x4 paletteAt(float4x4* palette, uint index)
+float4x4 paletteAt(At<float4x4> palette, uint index)
 {
     return palette[index];
 }
 
 [noinline]
-Tangent tangentAt(Tangent* tangents, uint index)
+Tangent tangentAt(At<Tangent> tangents, uint index)
 {
     return tangents[index];
 }
 
 [noinline]
-TargetVertex targetVertexAt(TargetVertex* targets, uint index)
+TargetVertex targetVertexAt(At<TargetVertex> targets, uint index)
 {
     return targets[index];
 }
 
 [noinline]
-DrawnTarget drawnTargetAt(DrawnTarget* drawnTargets, uint index)
+DrawnTarget drawnTargetAt(At<DrawnTarget> drawnTargets, uint index)
 {
     return drawnTargets[index];
 }
@@ -347,7 +349,7 @@ struct Shadow
 struct Previous
 {
     float4x4 toClip;
-    float4x4* palette;
+    At<float4x4> palette;
     uint hasPalette;
     uint spare;
 };
@@ -367,13 +369,13 @@ struct Camera
     uint flipped;
     uint directional;
     uint spare;
-    Draw* draws;
-    Material* materials;
-    Light* lights;
-    Cluster* clusters;
-    uint* clusterLights;
-    uint* drawLights;
-    Shadow* shadows;
+    At<Draw> draws;
+    At<Material> materials;
+    At<Light> lights;
+    At<Cluster> clusters;
+    At<uint> clusterLights;
+    At<uint> drawLights;
+    At<Shadow> shadows;
     uint shadowAtlas;
     // What's left of the LOD bias, which the samplers couldn't take, as Metal's can't.
     float lodBias;
@@ -385,7 +387,7 @@ struct Camera
     uint spareToo;
     // What its entities were last frame, if it goes by that; how far its projection's off, as its
     // clip space goes; and what its ambient occlusion's raised to, 0 for none.
-    Previous* previous;
+    At<Previous> previous;
     float2 jitter;
     float ambientOcclusion;
     uint moving;
@@ -394,7 +396,7 @@ struct Camera
 // The camera, and, as instances number their instances, not draws, which draw they're of.
 struct Push
 {
-    Camera* camera;
+    At<Camera> camera;
     uint draw;
     // Its ambient occlusion's texture, if it has any.
     uint occlusion;
@@ -511,9 +513,9 @@ void addLight(Light light, float3 place, float3 normal, float3 eye, float shinin
 }
 
 // The direction to the eye from a place, by how the camera projects.
-float3 toEye(Camera* camera, float3 place)
+float3 toEye(At<Camera> camera, float3 place)
 {
-    return camera.perspective != 0 ? normalize(-place) : float3(0.0, 0.0, 1.0);
+    return OF(camera).perspective != 0 ? normalize(-place) : float3(0.0, 0.0, 1.0);
 }
 
 // -1 if a matrix's turn and scale mirror what it's given, and 1 if they don't.
@@ -535,7 +537,7 @@ float3 skinnedNormal(float4x4 skin, float3 normal)
 }
 
 // What a vertex's joints make of a palette.
-float4x4 skinOf(Draw draw, float4x4* palette, uint index)
+float4x4 skinOf(Draw draw, At<float4x4> palette, uint index)
 {
     const Joints joints = jointsAt(draw.joints, index);
     float4x4 skin = float4x4(0.0);
@@ -618,12 +620,12 @@ void movedByItsShader(Draw draw, Vertex vertex, inout float4 position, inout flo
 }
 
 // A draw's corner, from where it is in its mesh's space and how it's turned there.
-Corner litCorner(Camera* camera, Draw draw, uint drawIndex, float4 position, float3 normal, Vertex vertex,
+Corner litCorner(At<Camera> camera, Draw draw, uint drawIndex, float4 position, float3 normal, Vertex vertex,
                  float4 color, float4 tangent)
 {
     const float4 place = mul(draw.toView, position);
     Corner corner;
-    corner.position = mul(camera.projection, place);
+    corner.position = mul(OF(camera).projection, place);
     corner.place = place.xyz;
     corner.normal = float3(dot(draw.normals[0].xyz, normal), dot(draw.normals[1].xyz, normal),
                            dot(draw.normals[2].xyz, normal));
@@ -644,12 +646,12 @@ Corner litCorner(Camera* camera, Draw draw, uint drawIndex, float4 position, flo
         // Lit here, by the draw's own lights, and clamped here, before any texture.
         const float3 unit = whole(corner.normal);
         const float3 eye = toEye(camera, place.xyz);
-        const float shininess = camera.materials[draw.material].shininess;
-        float3 diffuse = toEncoded(camera.ambient);
+        const float shininess = OF(camera).materials[draw.material].shininess;
+        float3 diffuse = toEncoded(OF(camera).ambient);
         float3 highlight = float3(0.0, 0.0, 0.0);
         for (uint i = 0; i < draw.lightCount; ++i)
         {
-            addLight(camera.lights[camera.drawLights[draw.lightFirst + i]], place.xyz, unit, eye,
+            addLight(OF(camera).lights[OF(camera).drawLights[draw.lightFirst + i]], place.xyz, unit, eye,
                      shininess, 1.0, true, diffuse, highlight);
         }
         corner.lit = saturate(diffuse + highlight);
@@ -660,8 +662,8 @@ Corner litCorner(Camera* camera, Draw draw, uint drawIndex, float4 position, flo
 // A draw's vertex, as it's drawn.
 Corner drawnCorner(uint index, uint instance)
 {
-    Camera* camera = push.camera;
-    const Draw draw = camera.draws[instance];
+    At<Camera> camera = push.camera;
+    const Draw draw = OF(camera).draws[instance];
     const Vertex vertex = vertexAt(draw.vertices, index);
     float4 position = float4(vertex.position[0], vertex.position[1], vertex.position[2], 1.0);
     float3 normal = float3(vertex.normal[0], vertex.normal[1], vertex.normal[2]);
@@ -687,8 +689,8 @@ Corner vertexMain(uint index : SV_VulkanVertexID, uint instance : SV_VulkanInsta
 // then as any draw's.
 Corner drawnInstanceCorner(uint index, uint instance)
 {
-    Camera* camera = push.camera;
-    const Draw draw = camera.draws[push.draw];
+    At<Camera> camera = push.camera;
+    const Draw draw = OF(camera).draws[push.draw];
     const Vertex vertex = vertexAt(draw.vertices, index);
     const Instance one = instanceAt(draw.instances, instance);
     float4 start = float4(vertex.position[0], vertex.position[1], vertex.position[2], 1.0);
@@ -733,8 +735,8 @@ static const uint quadCorners[6] = { 0, 1, 3, 0, 3, 2 };
 [shader("vertex")]
 Corner particleVertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 {
-    Camera* camera = push.camera;
-    const Draw draw = camera.draws[instance];
+    At<Camera> camera = push.camera;
+    const Draw draw = OF(camera).draws[instance];
     const Emitter emitter = emitterOf(draw.emitter);
     const Particle particle = particleAt(emitter.records, index / 6);
     Corner corner;
@@ -810,7 +812,7 @@ Corner particleVertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanI
     const float2 reach = unit * halves;
     const float3 offset = float3(reach.x * along - reach.y * across, reach.x * across + reach.y * along, 0.0);
     const float3 seen = middle + offset;
-    corner.position = mul(camera.projection, float4(seen, 1.0));
+    corner.position = mul(OF(camera).projection, float4(seen, 1.0));
     corner.place = seen;
     corner.uv0 = float2(unit.x * 0.5 + 0.5, 0.5 - unit.y * 0.5);
     corner.uv1 = corner.uv0;
@@ -826,14 +828,14 @@ Corner particleVertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanI
     }
     if (shading == shadingVertex)
     {
-        corner.lit = saturate(toEncoded(camera.ambient));
+        corner.lit = saturate(toEncoded(OF(camera).ambient));
     }
     return corner;
 }
 
 // How much of a light reaches a place past what casts its shadow, from its tile: 0 to 1, a bilinear
 // filter over the 4 by 4 texels around it, in the tile, each one compared.
-float shadowIn(Camera* camera, Shadow shadow, float3 place, float3 normal, float facing)
+float shadowIn(At<Camera> camera, Shadow shadow, float3 place, float3 normal, float facing)
 {
     // A texel's size is its tile's depth's, perspective's; a surface turned from the light goes
     // through more of the tile's depth across one, so it's moved further off.
@@ -867,7 +869,7 @@ float shadowIn(Camera* camera, Shadow shadow, float3 place, float3 normal, float
         {
             const float along = x == -1 ? 1.0 - part.x : (x == 2 ? part.x : 1.0);
             const int2 texel = clamp(int2(base) + int2(x, y), int2(shadow.rect.xy), int2(shadow.rect.zw));
-            const float nearest = loadTexel(camera.shadowAtlas, texel).r;
+            const float nearest = loadTexel(OF(camera).shadowAtlas, texel).r;
             reached += nearest > seen.z + bias ? 0.0 : across * along;
         }
     }
@@ -875,7 +877,7 @@ float shadowIn(Camera* camera, Shadow shadow, float3 place, float3 normal, float
 }
 
 // How much of a light reaches a place, by whichever of its tiles it's in.
-float shadowOf(Camera* camera, Light light, float3 place, float3 normal, float facing)
+float shadowOf(At<Camera> camera, Light light, float3 place, float3 normal, float facing)
 {
     if (light.shadow < 0)
     {
@@ -885,7 +887,7 @@ float shadowOf(Camera* camera, Light light, float3 place, float3 normal, float f
     if (light.type == int(lightDirectional))
     {
         const float depth = -place.z;
-        Shadow shadow = camera.shadows[first];
+        Shadow shadow = OF(camera).shadows[first];
         while (depth >= shadow.split)
         {
             if (shadow.left == 0)
@@ -893,18 +895,19 @@ float shadowOf(Camera* camera, Light light, float3 place, float3 normal, float f
                 return 1.0;
             }
             first += 1;
-            shadow = camera.shadows[first];
+            shadow = OF(camera).shadows[first];
         }
         return shadowIn(camera, shadow, place, normal, facing);
     }
     const float3 from = place - float3(light.position[0], light.position[1], light.position[2]);
-    if (camera.shadows[first].face == 0)
+    if (OF(camera).shadows[first].face == 0)
     {
-        return shadowIn(camera, camera.shadows[first], place, normal, facing);
+        return shadowIn(camera, OF(camera).shadows[first], place, normal, facing);
     }
     // Six, along the world's axes.
-    const float3 world = float3(dot(camera.worldRows[0].xyz, from), dot(camera.worldRows[1].xyz, from),
-                                dot(camera.worldRows[2].xyz, from));
+    const float3 world = float3(dot(OF(camera).worldRows[0].xyz, from),
+                                dot(OF(camera).worldRows[1].xyz, from),
+                                dot(OF(camera).worldRows[2].xyz, from));
     const float3 size = abs(world);
     uint face = world.z < 0.0 ? 5 : 4;
     if (size.x >= size.y && size.x >= size.z)
@@ -915,12 +918,12 @@ float shadowOf(Camera* camera, Light light, float3 place, float3 normal, float f
     {
         face = world.y < 0.0 ? 3 : 2;
     }
-    return shadowIn(camera, camera.shadows[first + face], place, normal, facing);
+    return shadowIn(camera, OF(camera).shadows[first + face], place, normal, facing);
 }
 
 // How much of a light reaches a place, or none, without looking at its shadows, if the place is past
 // its range or cone or turned away.
-float reachedBy(Camera* camera, Light light, float3 place, float3 normal)
+float reachedBy(At<Camera> camera, Light light, float3 place, float3 normal)
 {
     if (light.shadow < 0)
     {
@@ -955,7 +958,7 @@ float2 mapUv(Layer map, Corner corner)
 
 float4 mapTexel(Layer map, Corner corner)
 {
-    return sampleTextureBiased(map.texture, map.sampler, mapUv(map, corner), push.camera->lodBias);
+    return sampleTextureBiased(map.texture, map.sampler, mapUv(map, corner), OF(push.camera).lodBias);
 }
 
 // A surface's own tangent as a normal map's UVs go, which what turns them makes another: what its
@@ -980,42 +983,42 @@ uint clusterAlong(float part, uint count)
 }
 
 // The cluster of the lights that can reach a pixel at a place.
-Cluster clusterAt(Camera* camera, float2 pixel, float3 place)
+Cluster clusterAt(At<Camera> camera, float2 pixel, float3 place)
 {
-    float2 across = (pixel - camera.viewport.xy) / camera.viewport.zw;
-    if (camera.flipped != 0)
+    float2 across = (pixel - OF(camera).viewport.xy) / OF(camera).viewport.zw;
+    if (OF(camera).flipped != 0)
     {
         across.x = 1.0 - across.x;
     }
     const float depth = -place.z;
-    const float part = camera.perspective != 0 ? log(max(depth, 0.000001)) * camera.sliceScale +
-                                                     camera.sliceBias
-                                               : depth * camera.sliceScale + camera.sliceBias;
+    const float part = OF(camera).perspective != 0 ? log(max(depth, 0.000001)) * OF(camera).sliceScale +
+                                                     OF(camera).sliceBias
+                                               : depth * OF(camera).sliceScale + OF(camera).sliceBias;
     const uint column = clusterAlong(across.x, clustersAcross);
     const uint row = clusterAlong(across.y, clustersUp);
     const uint slice = clusterAlong(part, clustersDeep);
-    return camera.clusters[column + clustersAcross * (row + clustersUp * slice)];
+    return OF(camera).clusters[column + clustersAcross * (row + clustersUp * slice)];
 }
 
 #ifdef FBE_OWN_SHADER
 // The light that reaches a pixel on a normal, as a sum, for a shader of its own to ask: the ambient
 // light, every directional light, and its cluster's, per pixel and linear, whatever its shading.
-float3 pixelLit(Camera* camera, float2 pixel, float3 place, float3 normal, float shininess)
+float3 pixelLit(At<Camera> camera, float2 pixel, float3 place, float3 normal, float shininess)
 {
     const float3 eye = toEye(camera, place);
-    float3 diffuse = camera.ambient;
+    float3 diffuse = OF(camera).ambient;
     float3 highlight = float3(0.0, 0.0, 0.0);
     const Cluster cluster = clusterAt(camera, pixel, place);
     for (uint i = 0; i < cluster.count; ++i)
     {
-        const Light light = camera.lights[camera.clusterLights[cluster.first + i]];
+        const Light light = OF(camera).lights[OF(camera).clusterLights[cluster.first + i]];
         addLight(light, place, normal, eye, shininess, reachedBy(camera, light, place, normal), false,
                  diffuse, highlight);
     }
     // The directional lights, which no cluster lists, come first in the lights.
-    for (uint i = 0; i < camera.directional; ++i)
+    for (uint i = 0; i < OF(camera).directional; ++i)
     {
-        const Light light = camera.lights[i];
+        const Light light = OF(camera).lights[i];
         addLight(light, place, normal, eye, shininess, reachedBy(camera, light, place, normal), false,
                  diffuse, highlight);
     }
@@ -1025,7 +1028,7 @@ float3 pixelLit(Camera* camera, float2 pixel, float3 place, float3 normal, float
 
 // What a pixel looks like, shaded by pbr.slang: its base color by its environment and ambient light,
 // each directional light, and its cluster's, what it emits on top.
-float3 pixelShaded(Camera* camera, Material material, Corner corner, float3 baseColor, bool front)
+float3 pixelShaded(At<Camera> camera, Material material, Corner corner, float3 baseColor, bool front)
 {
     const float3 place = corner.place;
     const float3 eye = toEye(camera, place);
@@ -1038,10 +1041,10 @@ float3 pixelShaded(Camera* camera, Material material, Corner corner, float3 base
     float roughness = material.roughness;
     float occlusion = 1.0;
     float3 emissive = material.emissive;
-    if (inPrepass != 0 && camera.ambientOcclusion > 0.0 && !inThePrepass)
+    if (inPrepass != 0 && OF(camera).ambientOcclusion > 0.0 && !inThePrepass)
     {
         const float open = loadTexel(push.occlusion, int2(corner.position.xy)).r;
-        occlusion = pow(open, camera.ambientOcclusion);
+        occlusion = pow(open, OF(camera).ambientOcclusion);
     }
     const bool hasNormal = dot(normal, normal) > 0.0;
     if ((material.maps & (1 << mapMetalRough)) != 0)
@@ -1073,7 +1076,7 @@ float3 pixelShaded(Camera* camera, Material material, Corner corner, float3 base
         // Facing the camera, as `shade`'s is, on a two-sided material's back.
         const Surface bending = { place, twoSided != 0 && !front ? -normal : normal, corner.uv0, corner.uv1, corner.color,
                                   float4(0.0, 0.0, 0.0, 0.0), corner.position.xy,
-                                  camera.draws[corner.draw].material };
+                                  OF(camera).draws[corner.draw].material };
         const float3 bent = bend(bending);
         normal = normalFromMap(normal, tangent, bent * 0.5 + float3(0.5, 0.5, 0.5),
                                material.normalScale);
@@ -1095,7 +1098,7 @@ float3 pixelShaded(Camera* camera, Material material, Corner corner, float3 base
         normal = -normal;
     }
     // No normal, as a sprite's: only ambient light lights that.
-    float3 color = reflecting * camera.ambient * occlusion;
+    float3 color = reflecting * OF(camera).ambient * occlusion;
     if (!hasNormal)
     {
         return color + emissive;
@@ -1110,7 +1113,7 @@ float3 pixelShaded(Camera* camera, Material material, Corner corner, float3 base
     const Cluster cluster = clusterAt(camera, corner.position.xy, place);
     for (uint i = 0; i < cluster.count; ++i)
     {
-        const Light light = camera.lights[camera.clusterLights[cluster.first + i]];
+        const Light light = OF(camera).lights[OF(camera).clusterLights[cluster.first + i]];
         float3 way;
         float3 reaching;
         lightAt(light, place, false, way, reaching);
@@ -1118,24 +1121,26 @@ float3 pixelShaded(Camera* camera, Material material, Corner corner, float3 base
                                reaching * reachedBy(camera, light, place, facingNormal));
     }
     // The directional lights, which no cluster lists, come first in the lights.
-    for (uint i = 0; i < camera.directional; ++i)
+    for (uint i = 0; i < OF(camera).directional; ++i)
     {
-        const Light light = camera.lights[i];
+        const Light light = OF(camera).lights[i];
         float3 way;
         float3 reaching;
         lightAt(light, place, false, way, reaching);
         color += shadePunctual(surface, eye, way,
                                reaching * reachedBy(camera, light, place, facingNormal));
     }
-    if (camera.hasEnvironment != 0)
+    if (OF(camera).hasEnvironment != 0)
     {
         // An environment's directions are the world's, and a surface's the view's.
         PbrSurface inWorld = surface;
-        inWorld.normal = float3(dot(camera.worldRows[0].xyz, normal), dot(camera.worldRows[1].xyz, normal),
-                                dot(camera.worldRows[2].xyz, normal));
-        const float3 eyeInWorld = float3(dot(camera.worldRows[0].xyz, eye), dot(camera.worldRows[1].xyz, eye),
-                                         dot(camera.worldRows[2].xyz, eye));
-        color += shadeEnvironment(inWorld, eyeInWorld, camera.environment);
+        inWorld.normal = float3(dot(OF(camera).worldRows[0].xyz, normal),
+                                dot(OF(camera).worldRows[1].xyz, normal),
+                                dot(OF(camera).worldRows[2].xyz, normal));
+        const float3 eyeInWorld = float3(dot(OF(camera).worldRows[0].xyz, eye),
+                                         dot(OF(camera).worldRows[1].xyz, eye),
+                                         dot(OF(camera).worldRows[2].xyz, eye));
+        color += shadeEnvironment(inWorld, eyeInWorld, OF(camera).environment);
     }
     return color + emissive;
 }
@@ -1164,7 +1169,7 @@ float4 overLayers(Material material, float2 uv0, float2 uv1, float4 current)
         const float2 raw = ((layerSets >> i) & 1) != 0 ? uv1 : uv0;
         const float3 uv = float3(raw, 1.0);
         const float2 turned = float2(dot(layer.uvAcross.xyz, uv), dot(layer.uvDown.xyz, uv)) + shift;
-        float4 texel = sampleTextureBiased(layer.texture, layer.sampler, turned, push.camera->lodBias);
+        float4 texel = sampleTextureBiased(layer.texture, layer.sampler, turned, OF(push.camera).lodBias);
         // A map's offsets and every fixed-function color are what's stored.
         if (layer.uvAcross.w != 0.0 && (fixedLook() || kind == layerBump))
         {
@@ -1215,10 +1220,10 @@ float4 overLayers(Material material, float2 uv0, float2 uv1, float4 current)
 }
 
 // What a draw's pixel comes to, up to and through its cutoff.
-float4 pixelUpToItsCutoff(Camera* camera, Corner corner, bool front)
+float4 pixelUpToItsCutoff(At<Camera> camera, Corner corner, bool front)
 {
-    const Draw draw = camera.draws[corner.draw];
-    const Material material = camera.materials[draw.material];
+    const Draw draw = OF(camera).draws[corner.draw];
+    const Material material = OF(camera).materials[draw.material];
     const bool encoded = fixedLook();
     float4 current = material.color * draw.color;
     if (encoded)
@@ -1272,7 +1277,7 @@ float4 pixelUpToItsCutoff(Camera* camera, Corner corner, bool front)
 [shader("fragment")]
 float4 fragmentMain(Corner corner, bool front : SV_IsFrontFace) : SV_Target
 {
-    Camera* camera = push.camera;
+    At<Camera> camera = push.camera;
     const bool encoded = fixedLook();
     float4 current = pixelUpToItsCutoff(camera, corner, front);
     if (fog != 0)
@@ -1281,15 +1286,15 @@ float4 fragmentMain(Corner corner, bool front : SV_IsFrontFace) : SV_Target
         float thick;
         if (fog == fogLinear)
         {
-            thick = saturate((depth - camera.fogStart) / (camera.fogEnd - camera.fogStart));
+            thick = saturate((depth - OF(camera).fogStart) / (OF(camera).fogEnd - OF(camera).fogStart));
         }
         else if (fog == fogExponential)
         {
-            thick = 1.0 - exp(-camera.fogDensity * depth);
+            thick = 1.0 - exp(-OF(camera).fogDensity * depth);
         }
         else
         {
-            const float amount = camera.fogDensity * depth;
+            const float amount = OF(camera).fogDensity * depth;
             thick = 1.0 - exp(-amount * amount);
         }
         // What adds fades to adding nothing and what multiplies to multiplying by white, not to
@@ -1304,7 +1309,7 @@ float4 fragmentMain(Corner corner, bool front : SV_IsFrontFace) : SV_Target
         }
         else
         {
-            const float3 fogColor = encoded ? toEncoded(camera.fogColor.rgb) : camera.fogColor.rgb;
+            const float3 fogColor = encoded ? toEncoded(OF(camera).fogColor.rgb) : OF(camera).fogColor.rgb;
             current.rgb = lerp(current.rgb, fogColor, thick);
         }
     }
@@ -1381,17 +1386,17 @@ Corner drawnFrom(PrepassCorner corner)
 #endif
 
 // A corner of the prepass, from where it is in its mesh's space now, and then.
-PrepassCorner prepassCorner(Camera* camera, Draw draw, uint drawIndex, float4 now, float4 then,
+PrepassCorner prepassCorner(At<Camera> camera, Draw draw, uint drawIndex, float4 now, float4 then,
                             Vertex vertex, float alpha)
 {
     const float4 place = mul(draw.toView, now);
     PrepassCorner corner;
-    corner.position = mul(camera.projection, place);
-    corner.now = float3(corner.position.xy - (camera.jitter * corner.position.w), corner.position.w);
+    corner.position = mul(OF(camera).projection, place);
+    corner.now = float3(corner.position.xy - (OF(camera).jitter * corner.position.w), corner.position.w);
     corner.then = corner.now;
-    if (camera.moving != 0)
+    if (OF(camera).moving != 0)
     {
-        const float4 clip = mul(camera.previous[draw.previous].toClip, then);
+        const float4 clip = mul(OF(camera).previous[draw.previous].toClip, then);
         corner.then = float3(clip.xy, clip.w);
     }
     corner.depth = -place.z;
@@ -1405,8 +1410,8 @@ PrepassCorner prepassCorner(Camera* camera, Draw draw, uint drawIndex, float4 no
 [shader("vertex")]
 PrepassCorner prepassVertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 {
-    Camera* camera = push.camera;
-    const Draw draw = camera.draws[instance];
+    At<Camera> camera = push.camera;
+    const Draw draw = OF(camera).draws[instance];
     const Vertex vertex = vertexAt(draw.vertices, index);
     float4 position = float4(vertex.position[0], vertex.position[1], vertex.position[2], 1.0);
     float3 normal = float3(vertex.normal[0], vertex.normal[1], vertex.normal[2]);
@@ -1416,8 +1421,8 @@ PrepassCorner prepassVertex(uint index : SV_VulkanVertexID, uint instance : SV_V
     if (draw.jointCount != 0)
     {
         const float4x4 skin = skinOf(draw, draw.palette, index);
-        const Previous previous = camera.previous[draw.previous];
-        const bool hadSkin = camera.moving != 0 && previous.hasPalette != 0;
+        const Previous previous = OF(camera).previous[draw.previous];
+        const bool hadSkin = OF(camera).moving != 0 && previous.hasPalette != 0;
         const float4x4 skinThen = hadSkin ? skinOf(draw, previous.palette, index) : skin;
         then = mul(skinThen, position);
         normalThen = skinnedNormal(skinThen, normal);
@@ -1436,8 +1441,8 @@ PrepassCorner prepassVertex(uint index : SV_VulkanVertexID, uint instance : SV_V
 [shader("vertex")]
 PrepassCorner prepassInstanceVertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 {
-    Camera* camera = push.camera;
-    const Draw draw = camera.draws[push.draw];
+    At<Camera> camera = push.camera;
+    const Draw draw = OF(camera).draws[push.draw];
     const Vertex vertex = vertexAt(draw.vertices, index);
     const Instance one = instanceAt(draw.instances, instance);
     float4 start = float4(vertex.position[0], vertex.position[1], vertex.position[2], 1.0);
@@ -1459,13 +1464,13 @@ float4 prepassFragment(PrepassCorner corner, bool front : SV_IsFrontFace) : SV_T
     if (alphaTest != 0)
     {
         // Cut out as it's drawn, by the same alpha, which a shader of its own has the say in.
-        Camera* camera = push.camera;
+        At<Camera> camera = push.camera;
 #ifdef FBE_OWN_SHADER
         inThePrepass = true;
         pixelUpToItsCutoff(camera, drawnFrom(corner), front);
 #else
-        const Draw draw = camera.draws[corner.draw];
-        const Material material = camera.materials[draw.material];
+        const Draw draw = OF(camera).draws[corner.draw];
+        const Material material = OF(camera).materials[draw.material];
         const float4 start = float4(1.0, 1.0, 1.0, startingAlpha(material, draw, corner.alpha));
         const float alpha = material.noAlpha != 0
                                 ? draw.color.a
@@ -1502,8 +1507,8 @@ struct ShadowCorner
 [shader("vertex")]
 ShadowCorner shadowVertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 {
-    Camera* camera = push.camera;
-    const Draw draw = camera.draws[instance];
+    At<Camera> camera = push.camera;
+    const Draw draw = OF(camera).draws[instance];
     const Vertex vertex = vertexAt(draw.vertices, index);
     float4 position = float4(vertex.position[0], vertex.position[1], vertex.position[2], 1.0);
     float3 normal = float3(vertex.normal[0], vertex.normal[1], vertex.normal[2]);
@@ -1511,7 +1516,7 @@ ShadowCorner shadowVertex(uint index : SV_VulkanVertexID, uint instance : SV_Vul
     posed(draw, index, position, normal, tangent);
     movedByItsShader(draw, vertex, position, normal);
     ShadowCorner corner;
-    corner.position = mul(camera.projection, mul(draw.toView, position));
+    corner.position = mul(OF(camera).projection, mul(draw.toView, position));
     corner.alpha = vertex.color[3];
     corner.uv0 = float2(vertex.uv0[0], vertex.uv0[1]);
     corner.uv1 = float2(vertex.uv1[0], vertex.uv1[1]);
@@ -1523,8 +1528,8 @@ ShadowCorner shadowVertex(uint index : SV_VulkanVertexID, uint instance : SV_Vul
 [shader("vertex")]
 ShadowCorner shadowInstanceVertex(uint index : SV_VulkanVertexID, uint instance : SV_VulkanInstanceID)
 {
-    Camera* camera = push.camera;
-    const Draw draw = camera.draws[push.draw];
+    At<Camera> camera = push.camera;
+    const Draw draw = OF(camera).draws[push.draw];
     const Vertex vertex = vertexAt(draw.vertices, index);
     const Instance one = instanceAt(draw.instances, instance);
     float4 start = float4(vertex.position[0], vertex.position[1], vertex.position[2], 1.0);
@@ -1533,7 +1538,7 @@ ShadowCorner shadowInstanceVertex(uint index : SV_VulkanVertexID, uint instance 
     const float4 position = float4(dot(one.rows[0], start), dot(one.rows[1], start),
                                    dot(one.rows[2], start), 1.0);
     ShadowCorner corner;
-    corner.position = mul(camera.projection, mul(draw.toView, position));
+    corner.position = mul(OF(camera).projection, mul(draw.toView, position));
     corner.alpha = vertex.color[3] * one.color.a;
     corner.uv0 = float2(vertex.uv0[0], vertex.uv0[1]);
     corner.uv1 = float2(vertex.uv1[0], vertex.uv1[1]);
@@ -1547,9 +1552,9 @@ float shadowFragment(ShadowCorner corner) : SV_Target
     if (alphaTest != 0)
     {
         // Cut out as it's drawn, by the same alpha.
-        Camera* camera = push.camera;
-        const Draw draw = camera.draws[corner.draw];
-        const Material material = camera.materials[draw.material];
+        At<Camera> camera = push.camera;
+        const Draw draw = OF(camera).draws[corner.draw];
+        const Material material = OF(camera).materials[draw.material];
         const float4 start = float4(1.0, 1.0, 1.0, startingAlpha(material, draw, corner.alpha));
         const float alpha = material.noAlpha != 0
                                 ? draw.color.a

@@ -43,6 +43,7 @@ find_program(FBENGINE_SLANGC slangc PATHS "${slang_SOURCE_DIR}/bin" NO_DEFAULT_P
 # a checkout changes, so a shader cooked on one machine loads on another.
 set(fbengine_shader_sources
     "${PROJECT_SOURCE_DIR}/native/fbengine/shaders/scene.slang"
+    "${PROJECT_SOURCE_DIR}/native/fbengine/shaders/address.slang"
     "${PROJECT_SOURCE_DIR}/native/fbengine/shaders/own_shader.slang"
     "${PROJECT_SOURCE_DIR}/native/fbengine/shaders/pass.slang"
     "${PROJECT_SOURCE_DIR}/native/fbengine/shaders/bindless.slang"
@@ -61,15 +62,17 @@ string(SHA256 fbengine_shader_stamp "${fbengine_shader_stamped}")
 # for each file, named as the file is, in NAMESPACE.
 #
 #   fbengine_add_shaders(TARGETS <target>... NAMESPACE <namespace> HEADER <name.hpp>
-#                        SHADERS <file.slang>... [INCLUDES <folder>...])
+#                        SHADERS <file.slang>... [UINTS <name>...] [INCLUDES <folder>...])
 #
+# Each file UINTS names, without its .slang, is compiled a second time with FBE_READS_UINTS
+# (native/fbengine/shaders/address.slang), as <name>_uints.spv, which is its shader_t's `uints`.
 # Every entry point a file has is in its SPIR-V, by its own name; matrices are column-major, as
 # std.math's are; a file can import the engine's modules, as bindless.slang; and a warning is an
 # error, but for Slang's saying it widened the profile, which it does for any texture sampled and
 # which emits nothing the SPIR-V doesn't use. A new slangc, or a new release of it, compiles them
 # all again.
 function(fbengine_add_shaders)
-  cmake_parse_arguments(PARSE_ARGV 0 arg "" "NAMESPACE;HEADER" "TARGETS;SHADERS;INCLUDES")
+  cmake_parse_arguments(PARSE_ARGV 0 arg "" "NAMESPACE;HEADER" "TARGETS;SHADERS;UINTS;INCLUDES")
   set(includes "")
   foreach(include IN LISTS arg_INCLUDES)
     cmake_path(ABSOLUTE_PATH include NORMALIZE)
@@ -84,19 +87,29 @@ function(fbengine_add_shaders)
   foreach(source IN LISTS arg_SHADERS)
     cmake_path(ABSOLUTE_PATH source NORMALIZE)
     cmake_path(GET source STEM name)
-    set(spirv "${folder}/${name}.spv")
-    add_custom_command(
-      OUTPUT "${spirv}"
-      COMMAND "${FBENGINE_SLANGC}" "${source}" -target spirv -profile spirv_1_5
-              -fvk-use-entrypoint-name -matrix-layout-column-major -O2 -warnings-as-errors all
-              -warnings-disable 41012 -I "${PROJECT_SOURCE_DIR}/native/fbengine/shaders" ${includes}
-              "-DFBENGINE_SLANG=${fbengine_slang_version}" -o "${spirv}" -depfile "${spirv}.d"
-      DEPENDS "${source}" "${FBENGINE_SLANGC}"
-      DEPFILE "${spirv}.d"
-      COMMENT "Compiling ${name}.slang to SPIR-V"
-      VERBATIM)
-    list(APPEND shaders "${name}=${spirv}")
-    list(APPEND compiled "${spirv}")
+    set(modules "${name}")
+    if(name IN_LIST arg_UINTS)
+      list(APPEND modules "${name}_uints")
+    endif()
+    foreach(module IN LISTS modules)
+      set(spirv "${folder}/${module}.spv")
+      set(defines "-DFBENGINE_SLANG=${fbengine_slang_version}")
+      if(NOT module STREQUAL name)
+        list(APPEND defines -DFBE_READS_UINTS)
+      endif()
+      add_custom_command(
+        OUTPUT "${spirv}"
+        COMMAND "${FBENGINE_SLANGC}" "${source}" -target spirv -profile spirv_1_5
+                -fvk-use-entrypoint-name -matrix-layout-column-major -O2 -warnings-as-errors all
+                -warnings-disable 41012 -I "${PROJECT_SOURCE_DIR}/native/fbengine/shaders"
+                ${includes} ${defines} -o "${spirv}" -depfile "${spirv}.d"
+        DEPENDS "${source}" "${FBENGINE_SLANGC}"
+        DEPFILE "${spirv}.d"
+        COMMENT "Compiling ${module} to SPIR-V"
+        VERBATIM)
+      list(APPEND shaders "${module}=${spirv}")
+      list(APPEND compiled "${spirv}")
+    endforeach()
   endforeach()
   # A list's semicolons would split the command's argument, so the script takes bars.
   string(REPLACE ";" "|" shaders "${shaders}")

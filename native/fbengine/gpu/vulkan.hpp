@@ -91,6 +91,9 @@ struct device_t {
     bool wireframe = false;
     /// Whether a pipeline can hold depth to the depth range instead of clipping there.
     bool depth_clamp = false;
+    /// Whether its shaders read memory as nothing but uints: Intel's Windows driver crashes
+    /// compiling the modules every other's given, so it's given shader_t's `uints` instead.
+    bool reads_uints = false;
     /// The furthest its samplers bias a texture's mipmaps, 0 if they can't, as Metal's can't.
     float max_lod_bias = 0.0F;
     /// How many bits of a timestamp its queue writes, 0 if it writes none, and how many
@@ -435,6 +438,8 @@ enum class fault_t : std::uint8_t {
     NOT_DONE,
     /// Asking whether a frame's done, for what's freed, as the device is lost.
     LOST_FREEING,
+    /// Listing the devices, as if none had 64-bit integers in shaders.
+    NO_INT64,
 };
 
 /// Makes the next `fault` happen.

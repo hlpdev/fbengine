@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <SDL3/SDL.h>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -263,10 +264,21 @@ VkShaderModule module_of(const fbe::gpu::device_t& gpu, const fbe::gpu::shader_t
     if (found != modules().end()) {
         return found->second;
     }
+    if (gpu.reads_uints && shader.needs_uints && shader.uints.empty()) {
+        fbe::fail(std::format("the shader {} has no module for Intel's Windows driver, which "
+                              "crashes compiling the one it has: cook it again",
+                              shader.name));
+        return VK_NULL_HANDLE;
+    }
+    const bool uints = gpu.reads_uints && !shader.uints.empty();
+    if (uints && shader.check_uints != nullptr && !shader.check_uints(shader.uints)) {
+        return VK_NULL_HANDLE;
+    }
+    const std::span<const std::uint32_t> code = uints ? shader.uints : shader.code;
     const VkShaderModuleCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = shader.code.size_bytes(),
-        .pCode = shader.code.data(),
+        .codeSize = code.size_bytes(),
+        .pCode = code.data(),
     };
     VkShaderModule module = VK_NULL_HANDLE;
     ++fbe::gpu::reached().pipelines;

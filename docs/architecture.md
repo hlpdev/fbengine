@@ -351,6 +351,21 @@ good modern engine on its own. Every structural choice is checked against both.
 - **Shaders** are Slang, compiled to SPIR-V when the engine's built and embedded in the DLL
   (the user, 2026-10-31).
   Games' own shaders (E6) come with the asset pipeline's build step.
+- **Intel's Windows driver** crashes compiling what reads memory through pointers to structs, as the
+  scene's, the canvas's, and a game's own shader's modules do (32.0.101.7095, on a UHD Graphics;
+  exactly what it crashes on isn't known). So each of those is compiled a second time, with
+  FBE_READS_UINTS, from the same source: shaders/address.slang's `At<T>`, a pointer in the first, is
+  a 64-bit number in the second, whose structs are read as uints and put together. The scene's second
+  module is, to the byte, one that compiled there; 2D's does both things that did apart, and an own
+  shader's was never run on that driver. It's given only where the driver is
+  VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS (device_t's `reads_uints`), which then needs shaderInt64 to
+  start; every other driver, Mesa's for Intel too, has the first. The other shaders, and a game's
+  full-screen pass, have one module, which it compiles as it is. A cooked shader holds both, the
+  second two to three times the first; one without the second is refused on that driver, never given
+  to it, and the second is validated as it's cooked and where it's given, so another driver's load
+  doesn't wait for it. A pointer in a second module to anything but a uint fails ctest's gpu.spirv
+  (tools/check_spirv.py), and a game's cook. FBE_INTEL_SHADERS=1 in the environment gives any GPU the
+  second modules, for tests only, as ctest's gpu.intel_shaders has it (2026-12-28).
   A shader of its own sees, as it moves a vertex, where that vertex's instance is in its Instances'
   space (`MovingVertex.place`, 0 for what isn't an instance), so each of a field of instances moves
   on its own beat with no parameter of its own; an Instances culls each instance by its geometry's
