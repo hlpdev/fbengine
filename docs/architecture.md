@@ -251,12 +251,12 @@ good modern engine on its own. Every structural choice is checked against both.
   as the Prepare ends (gpu::unread_frame_memory_t), and the rings are only made to hold as much, for
   the camera's first draw: 22 cameras prepared with no Flip between take the ring of the largest,
   where each frame's had grown to 128 MB in a game (2026-12-29).
-- **What it runs on** (the user, 2026-10-31): Vulkan 1.2 GPUs (2016 onward), Windows 10, Linux
-  with glibc 2.28, macOS 13 on MoltenVK. **What it aims for** (the user, 2026-10-31): a scene of
-  SCP:CB's scale in the high hundreds of fps, 500 or more at 1080p on the user's RTX 4080 and
-  well over 144 on a GTX 1060-class GPU, so about 2 ms a frame for the engine, CPU and GPU: batched
-  draws, culling, no per-object overhead per frame. Each milestone measures its test scenes
-  against it.
+- **What it runs on** (the user, 2026-10-31): Vulkan 1.2 GPUs (2016 onward), Windows 10, Linux with
+  glibc 2.28, macOS 13.3 on MoltenVK (13.3 is the first with what std::format needs, 2027-01-01).
+  **What it aims for** (the user, 2026-10-31): a scene of SCP:CB's scale in the high hundreds of
+  fps, 500 or more at 1080p on the user's RTX 4080 and well over 144 on a GTX 1060-class GPU, so
+  about 2 ms a frame for the engine, CPU and GPU: batched draws, culling, no per-object overhead
+  per frame. Each milestone measures its test scenes against it.
 - **Linux's windows are X11's** (the user, 2026-12-22), through XWayland on a Wayland desktop, as
   Steam's overlay doesn't draw over a Wayland window; Wayland's own where there's no X11. SDL alone
   would choose Wayland on a desktop with its fifo-v1 protocol. A player's SDL_VIDEO_DRIVER, as
