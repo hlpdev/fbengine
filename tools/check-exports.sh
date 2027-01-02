@@ -2,7 +2,8 @@
 # Checks each package's DLL exports its C API and nothing else, like the static libraries in it,
 # and that no two DLLs export one name: every package's DLL loads into one program, where a name
 # two of them export would resolve to whichever loaded first. And that each loads only the system's
-# own libraries, as a player's machine has nothing else: no Homebrew's, nor MinGW's runtime.
+# own libraries, as a player's machine has nothing else: no Homebrew's, nor MinGW's runtime. And
+# that a .dylib runs on macOS 13.3, the oldest fbengine does.
 #     check-exports.sh <prefix, like fbe_> <dll, .so, or .dylib>...
 set -eu
 prefix="$1"
@@ -63,6 +64,16 @@ for file in "$@"; do
         exit 1
     fi
     echo "$file loads only the system's libraries"
+
+    case "$file" in
+        *.dylib)
+            oldest="$(otool -l "$file" | awk '$1 == "minos" { print $2 }' | sort -u)"
+            if [ "$oldest" != 13.3 ]; then
+                echo "$file is for macOS ${oldest:-of no version} and newer, not 13.3" >&2
+                exit 1
+            fi
+            echo "$file runs on macOS 13.3" ;;
+    esac
 done
 
 shared="$(sort "$all" | uniq -d)"

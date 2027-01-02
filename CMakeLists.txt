@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
 
+# The oldest macOS the DLLs run on, which is the oldest fb's programs do: the C++ library's
+# std::format needs 13.3. tools/check-exports.sh checks each DLL is for it.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+  set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3 CACHE STRING "The oldest macOS the DLLs run on")
+endif()
+
 # fbengine's version is its packages', which are released together: the fbengine package's
 # project.toml says it, and the others' say the same. A prerelease, as 1.0.0-rc.1, is the whole of
 # FBENGINE_VERSION, which the DLLs and tests say; CMake's project version takes its numbers alone.
